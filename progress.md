@@ -1162,6 +1162,20 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   area, centre and validity of SUBOFF's whole and half body before and after, on pythonocc-core and on
   cadquery-ocp alone; `_cad_compare.py` hull and hull_half the same. Tests: hull 65, hull_modify 17, hull_eq 15,
   files 60, contract 271.
+- The CAD kernel for the browser (29 Nov 2026; Eddie's three requests after his first browser test: the fin,
+  unchanged, built through libcascade in the browser and matched the desktop to 1e-13). 1. The contract test's
+  new section 8 holds cad_kernel.py's 48 public functions with their parameters, and the words surface_kind
+  returns, as at the 398a6c8 commit, where Eddie fixed them: a missing, renamed or changed one fails, a new one
+  is a note (the browser's kernel needs it too); docs/keeping-interfaces-stable.md has the row and rule 11 (the
+  kernel only grows). 2. New tool `_cad_reference.py`: the samples built as the tool builds them (fin, wing,
+  SUBOFF whole and half, the rudder modified below H as modify_control.py sets it up, saved as
+  reference/rudder.txt, the MSc propeller's DRDC sector, and the Vehicle tab with all five at its default
+  placement, its assembly file reference/vehicle.txt), their STEP (and the propeller's IGES) in reference/, and
+  faces, validity, volume, area, centroid and box in reference/reference.dat with the binding; to be run on the
+  desktop's pythonocc-core and committed. Run here on cadquery-ocp 7.9.3: all seven build, the vehicle one valid
+  solid of 76 faces (its STEP 24 MB). 3. The settings table checked against the code (see the reply to Eddie):
+  the rudder's gap_mm and xcad_units are not in the rudder_h file and still come from modify_control.py. Tests:
+  contract 273.
 
 ## Next steps
 
