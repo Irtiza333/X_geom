@@ -1176,9 +1176,10 @@ class DesignSpace(REL.SpaceRelations):
 
 FILE_KEYS = ("corner_points", "section_table", "xcad_original", "stack")     # the original's files (an extraction's)
 SETTING_TYPES = {"sections": int, "points": int, "te_radius_mm": float, "half": bool, "strip_frac": str,
-                 "tip_drop": str, "keep_inside": bool, "inside_tol_mm": float}
+                 "tip_drop": str, "keep_inside": bool, "inside_tol_mm": float, "gap_mm": str, "xcad_units": str}
 DEFAULT_SETTINGS = {"sections": 50, "points": 200, "te_radius_mm": TE_RADIUS, "half": False, "strip_frac": None,
-                    "tip_drop": 1.5, "keep_inside": True, "inside_tol_mm": 0.01}
+                    "tip_drop": 1.5, "keep_inside": True, "inside_tol_mm": 0.01, "gap_mm": None, "xcad_units": "m"}
+# (gap_mm and xcad_units since 29 Nov 2026: modify_control.py gave them before, whatever the set-up file)
 TABLE_ROWS = 21                  # rows of the file's table: the curves from the root to H
 VALUE_NOISE = 1e-9               # a variable's value below this (mm, or a fraction) is written as 0
 FILE_FIGURES = 1e-9              # a number read from a file is the number written within this share of it
@@ -1205,7 +1206,7 @@ def full_height(xcad_original, units="m"):
 
 
 def _pair_text(v):
-    """A strip width or a tip drop as a file has it: none, a number or two."""
+    """A strip width, a tip drop or the gap above H as a file has it: none, a number or two."""
     return "none" if v is None else " ".join(XF.num(q) for q in np.atleast_1d(v))
 
 
@@ -1220,6 +1221,19 @@ def _pair_value(text, where):
     if len(v) not in (1, 2):
         raise ValueError(f"{where}: none, a number, or two (the LE's and the TE's), not '{text}'")
     return v[0] if len(v) == 1 else v
+
+
+def _gap_value(text, where):
+    """gap_mm as a file has it: none (one modified step above H, H / (sections - 1)) or a height in mm."""
+    if str(text).split() == ["none"]:
+        return None
+    try:
+        v = float(text)
+    except ValueError:
+        v = -1.0
+    if not v >= 0.0:
+        raise ValueError(f"{where}: none (one modified step above H) or a height in mm, 0 or more, not '{text}'")
+    return v
 
 
 def component_params(comp):
@@ -1251,6 +1265,10 @@ def component_params(comp):
     for k in ("strip_frac", "tip_drop"):
         if k in settings:
             settings[k] = _pair_value(settings[k], f"{comp.path}: {k}")
+    if "gap_mm" in settings:
+        settings["gap_mm"] = _gap_value(settings["gap_mm"], f"{comp.path}: gap_mm")
+    if settings.get("xcad_units", "m") not in ("m", "mm"):
+        raise ValueError(f"{comp.path}: xcad_units is m or mm, not '{settings['xcad_units']}'")
     return RudderParams(files, degree, span, orders, XF.as_bool(g.get("fit_free_heights", "N"),
                                                                  f"{comp.path}: fit_free_heights")), settings
 
@@ -1346,7 +1364,7 @@ def load_component(path):
         if s["keep_inside"]:                              # the original as the lower bound of the shape
             ok = inside_original(d, ld.space.orig, s["sections"], s["te_radius_mm"])["depth"] <= s["inside_tol_mm"]
         write_case(out_dir, name, d, ld.space.orig, ld.params.files["xcad_original"], s["sections"], s["points"],
-                   s["te_radius_mm"], space=ld.space)
+                   s["te_radius_mm"], s["gap_mm"], s["xcad_units"], space=ld.space)
     """
     comp = XF.read_component(path)
     params, settings = component_params(comp)
@@ -1379,7 +1397,7 @@ def component(path, design, space, params, settings=None, name=None, notes=()):
         g["fit_free_heights"] = "Y"
     comp.geometry = g
     st = dict(settings or {})
-    for k in ("strip_frac", "tip_drop"):
+    for k in ("strip_frac", "tip_drop", "gap_mm"):
         if k in st:
             st[k] = _pair_text(st[k])
     comp.settings = XF.settings_text(st, SETTING_TYPES)

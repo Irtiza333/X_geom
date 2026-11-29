@@ -19,6 +19,9 @@ Sections:
   5. files          the component and assembly files: readers, writers, constants, byte-identical rewrites
   6. vehicle        xgeom_vehicle: parts, placement, assemble and what its info holds
   7. messages       the start of the error messages the web app turns into plain language
+  8. kernel         cad_kernel.py's public functions with their parameters, and surface_kind's words, as at the
+                    398a6c8 commit: the browser's kernel reimplements them, so functions are added, not renamed
+                    (a new one is a note: the browser's kernel needs it too)
 
 Section 4 is the fragile one: those are design internals. The plan is for each adapter's preview() to return
 what the 2D views draw (planform, sections, profile, control points) so the web app stops reading them;
@@ -78,6 +81,31 @@ DRAWN = {
     "fin": ("problems", "warnings", "seconds", "orig"),
     "wing": ("problems", "warnings", "seconds", "orig"),
 }
+
+
+# cad_kernel.py's public functions and their parameters as at the 398a6c8 commit (27 Nov 2026; Eddie fixed them
+# there): add functions, don't rename them or change their parameters (docs/keeping-interfaces-stable.md)
+KERNEL = {
+    "available": "()", "binding": "()", "bspline_edge": "(poles, knots, degree)", "line_edge": "(a, b)",
+    "arc_edge": "(a, m, b)", "wire": "(edges)", "planar_face": "(wire)", "wire_face": "(edges)",
+    "interpolate": "(points, t0=None, t1=None, tol=1e-09)",
+    "bspline_surface": "(grid, uknots, vknots, udeg=3, vdeg=3, weights=None)",
+    "natural_face": "(surface, tol=1e-06)", "surface_face": "(grid, uknots, vknots, udeg=3, vdeg=3)",
+    "loft": "(wires, solid, ruled, max_degree=None)", "cylinder_face": "(origin, axis, xdir, radius, wire)",
+    "sew": "(faces, tol, fix=True)", "sew_solid": "(faces, tol)", "box": "(lo, hi)", "compound": "(shapes)",
+    "cylinder": "(base, axis, radius, height)", "revolve": "(shape, origin, axis, angle)",
+    "prism": "(shape, vector)", "transformed": "(shape, m, t)", "nurbs": "(shape)",
+    "mirrored": "(shape, origin, normal)", "common": "(a, b, fuzzy=None)", "cut": "(a, b, fuzzy=None)",
+    "fuse": "(a, b, fuzzy=None)", "fuse_all": "(shapes, fuzzy=None)", "unify": "(shape)",
+    "shapes": "(shape, kind)", "faces": "(shape)", "is_same": "(a, b)", "free_wires": "(shape, tol)",
+    "count_faces": "(shape)", "edge_points": "(edge, n)", "surface_points": "(surface, u, v)",
+    "surface_kind": "(face)", "mass_properties": "(shape, eps=1e-07)", "volume": "(shape, eps=1e-07)",
+    "centroid": "(shape, eps=1e-07)", "is_valid": "(shape)", "bounding_box": "(shape)",
+    "tessellate": "(shape, linear=0.5, angular=0.5)", "write_step": "(shape, path)", "read_step": "(path)",
+    "write_iges": "(shape, path, brep=False)", "read_iges": "(path)", "view": "(shape, title='XGeom CAD')",
+}
+SURFACE_KINDS = ("plane", "cylinder", "cone", "sphere", "torus", "bezier", "bspline", "revolution", "extrusion",
+                 "offset", "other")                  # what cad_kernel.surface_kind returns (the callers compare them)
 
 
 def check(name, ok, detail=""):
@@ -455,6 +483,23 @@ def test_messages(tmp):
     check("a bad line: '<path>, line <n>: ...'", ", line 6: 'colour'" in msg, msg[len(p):len(p) + 30])
 
 
+# ----------------------------------------------------------------------------- 8. kernel
+
+def test_kernel():
+    print("8. kernel: cad_kernel.py's functions and their parameters, as at the 398a6c8 commit")
+    import inspect
+    import cad_kernel as CK
+    now = {n: str(inspect.signature(f)) for n, f in vars(CK).items()
+           if inspect.isfunction(f) and not n.startswith("_") and f.__module__ == CK.__name__}
+    gone = [f"{n}{sig} (now {now[n] if n in now else 'missing'})" for n, sig in KERNEL.items() if now.get(n) != sig]
+    check(f"the {len(KERNEL)} functions, each with its parameters", not gone, "; ".join(gone))
+    words = tuple(w for _, w in getattr(CK, "_SURFACE_KINDS", ())) + ("other",)
+    check("surface_kind's words: " + ", ".join(SURFACE_KINDS), words == SURFACE_KINDS,
+          "" if words == SURFACE_KINDS else f"now {', '.join(words)}")
+    for n in sorted(set(now) - set(KERNEL)):
+        note(f"cad_kernel.{n}{now[n]} is new since 398a6c8: the browser's kernel needs it too")
+
+
 # ----------------------------------------------------------------------------- run
 
 def main():
@@ -481,6 +526,7 @@ def main():
             test_files(tmp)
             test_vehicle(adapters)
             test_messages(tmp)
+            test_kernel()
     finally:
         os.chdir(cwd)
     print()

@@ -620,6 +620,32 @@ def test_span():
                    gap(ad3.meta, ad.meta), gap(ad3.settings, ad.settings),
                    ad3.file == os.path.abspath(setup), len(ad3.preview()["problems"])],
                   [0, 1, 1, 1, 1, 0, 0, 0, 1, 0], 1e-9)
+            import modify_control as MC
+            with open(setup) as fh:
+                text = fh.read()
+            saved = re.findall(r"(?m)^# (gap_mm|xcad_units) +(\S+)$", text)
+            for name, body in (("old.txt", re.sub(r"(?m)^# (gap_mm|xcad_units) .*\n", "", text)),   # before 29 Nov
+                               ("mine.txt", re.sub(r"(?m)^(# xcad_units +)\S+", r"\g<1>mm",
+                                                   re.sub(r"(?m)^(# gap_mm +)\S+", r"\g<1>3", text)))):
+                with open(os.path.join(tmp, name), "w", newline="\n") as fh:
+                    fh.write(body)
+            was_mc = (MC.settings.gap_mm, MC.settings.xcad_units)
+            MC.settings.gap_mm, MC.settings.xcad_units = 5.0, "mm"            # modify_control.py edited
+            try:
+                a_old, a_mine = (XR.RudderAdapter(params=os.path.join(tmp, n)) for n in ("old.txt", "mine.txt"))
+                fresh = XR.RudderAdapter()
+            finally:
+                MC.settings.gap_mm, MC.settings.xcad_units = was_mc
+            ld_mine = RM.load_component(os.path.join(tmp, "mine.txt"))
+            check("gap_mm and xcad_units in the set-up (29 Nov 2026): saved (none, m); a set-up's own taken by the "
+                  "adapter and load_component (the gap as saved, at the set-up's full height, not stretched "
+                  "again); one without them (from before) takes the defaults, not modify_control.py's (5 mm and "
+                  "mm here), which only a rudder started without a set-up takes",
+                  [saved == [("gap_mm", "none"), ("xcad_units", "m")], a_old.settings["gap_mm"] is None,
+                   a_old.settings["xcad_units"] == "m", a_mine.settings["gap_mm"],
+                   a_mine.settings["xcad_units"] == "mm", ld_mine.settings["gap_mm"],
+                   ld_mine.settings["xcad_units"] == "mm", fresh.settings["gap_mm"],
+                   fresh.settings["xcad_units"] == "mm"], [1, 1, 1, 3.0, 1, 3.0, 1, 5.0, 1], 0)
             ad3.set_degree(5)
             ad3.set_span(0.9 * span0)
             ad3.set_bounds("H", 50.0, 120.0)

@@ -1,0 +1,26 @@
+# XGeom assembly
+# name          vehicle
+# note          the Vehicle tab's start with every component, its default placement (_cad_reference.py)
+# ---- components (files relative to this one)
+# hull          ../suboff_hull.txt
+# blade         ../msc_blade.txt
+# rudder        rudder.txt
+# fin           ../fin.txt
+# wing          ../wing.txt
+# ---- placement (the Vehicle tab; positions x/L, 0 the nose, 1 the aft end; angles in deg from the top towards starboard)
+# prop_x        0.99219
+# prop_d        0.254
+# rudder_x      0.97813
+# rudder_angle  180.0
+# rudders       4
+# rudder_scale  1.0
+# rudder_rake   none
+# fin_x         0.2844
+# fins          1
+# fin_angle     0.0
+# fin_scale     1.0
+# wing_x        0.36115
+# wings         2
+# wing_angle    90.0
+# wing_scale    1.0
+# view          vehicle

@@ -154,6 +154,8 @@ suites without OCC; the cloud runs them with cadquery-ocp under Xvfb).
 
 Tools, not checks: `_cad_compare.py` (the samples' CAD recorded before and after a change to the CAD code,
 and the two records compared: faces, volume, area, validity, bounding box, the STEP and IGES data),
+`_cad_reference.py` (the samples' CAD as reference results for the web app's browser kernel: `reference/` with
+their STEP files, the propeller's IGES, the rudder's set-up, the vehicle's assembly file and `reference.dat`),
 `_diag_new.py` (one-run diagnostic of the DRDC tip pipeline), `_iges_de.py` and `_iges_faces.py` (what an IGES
 file holds), `_tmp_summarize_chats.py` (a scratch script for chat transcripts, unrelated to XGeom).
 

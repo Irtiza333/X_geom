@@ -127,7 +127,7 @@ Keys and columns:
 |---|---|---|---|
 | blade | diameter_m, blades, root_r, hub_height_m, hub_base_m, hub_top_m, hub_x_m, section, section_tables | sections, tip_band, tip_sections, clearance_mm, hub, part, hub_extends | r/R P/D c/D t/c f/c skew_deg rake/D |
 | rudder, fin, wing, bwb | span_mm, section, ref_xc, camber_xc, tip_tilt_deg, cap and its keys (below) | sections, change_points, half, cap_loops | eta pitch_deg chord_mm t/c f/c sweep_mm rake_mm [dt1 .. dtk dc1 .. dck] |
-| rudder_h | corner_points, section_table, xcad_original, stack, degree, span_mm, fit_orders, fit_free_heights | sections, points, te_radius_mm, half, strip_frac, tip_drop, keep_inside, inside_tol_mm | y_mm LE_mm P1x P1z .. P(n-1)x P(n-1)z |
+| rudder_h | corner_points, section_table, xcad_original, stack, degree, span_mm, fit_orders, fit_free_heights | sections, points, te_radius_mm, half, strip_frac, tip_drop, keep_inside, inside_tol_mm, gap_mm, xcad_units | y_mm LE_mm P1x P1z .. P(n-1)x P(n-1)z |
 | hull | nose_m, middle_m, tail_m, cap_m, axisymmetric | | x_m r_m [rp_m] |
 
 Rules:
@@ -201,6 +201,8 @@ Rules:
   # tip_drop      1.5
   # keep_inside   Y
   # inside_tol_mm 0.01
+  # gap_mm        none
+  # xcad_units    m
   # ---- curves and variables
   # var    H            80       20       80  Y
   # curve  LE       bezier1 4 G1
@@ -228,7 +230,11 @@ Rules:
     cubics); `fit_free_heights Y` when the fit searched its control heights.
   - Settings: `sections` (from the root to H) and `points` (per section) of the XCAD file, `te_radius_mm`,
     `half` (the CAD's half body), `strip_frac` and `tip_drop` of the loft (`none`, one number, or `LE TE` as two),
-    `keep_inside` and `inside_tol_mm` (the original as the lower bound, below).
+    `keep_inside` and `inside_tol_mm` (the original as the lower bound, below), `gap_mm` (the original's loops
+    kept from H + gap_mm up: `none` for one modified step, H / (sections - 1), or a height in mm, at the
+    set-up's full height) and `xcad_units` (the XCAD file's, `m` or `mm`). Those a file leaves out take
+    `rudder_modify.DEFAULT_SETTINGS` (`gap_mm` none and `xcad_units` m: until 29 Nov 2026 these two came from
+    modify_control.py whatever the file), so nothing outside the file changes the CAD.
   - The curves are the LE (x in mm) and the section control points' coordinates P1x, P1z .. (fractions of the
     sharp chord), each a Bezier law over the height from H (C0, on the original) down to the root. A curve line
     is `# curve <name> bezier1 <points>` and then `G1` (the curve leaves the original along its tangent: C1's
@@ -753,3 +759,11 @@ geometry, params)` has no `space`. `xgeom_files`: `MODIFIED` (`"rudder_h"`), in 
 `.laws`; `rudder_modify` and `xgeom_rudder` now import `xgeom_files` (already in the copy list). A set-up the
 web app saved as JSON is not read; it is saved again from the app. The self-checks: relations 138 with the
 window, rudder_modify 150, the tool 83 with the window, wing 80, files 60, hull 65, blade 79.
+
+29 Nov 2026: the rudder modified below H saves `gap_mm` and `xcad_units` with its settings (kind `rudder_h`,
+above; Eddie's settings table showed they came from modify_control.py whatever the set-up file). A file without
+them reads with the defaults, `none` and `m`, which are modify_control.py's, so it builds the same CAD as
+before; saved again it gains the two lines. The tool takes a file's settings as `load_component` does: those
+it leaves out are the defaults, not modify_control.py's (which only a rudder started without a set-up takes).
+For the web app: additive (two optional keys; the rudder adapter's `settings` hold `gap_mm` and `xcad_units`
+from the file). The self-checks: the tool 84 with the window, rudder_modify 150, files 60, contract 273.

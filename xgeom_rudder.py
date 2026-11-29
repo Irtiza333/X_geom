@@ -3,7 +3,11 @@ xgeom_rudder.py
 
 The rudder in the XGeom design tool (xgeom_tool.py): the design space of
 rudder_modify.py as the tool's variables, its live views and the XCAD build.
-The files and the settings are modify_control.py's.
+The files and the settings are modify_control.py's when the rudder starts
+without a set-up; a set-up file (load_params) fixes every one the CAD uses,
+those it leaves out taking rudder_modify.DEFAULT_SETTINGS, so nothing outside
+the file changes the rudder's CAD (gap_mm and xcad_units are saved with the
+set-up since 29 Nov 2026).
 
 The shape below H: the x of the LE and every coordinate of the inner section
 control points (P1x, P1z, P2x, ...) each follow a spanwise Bezier curve, the
@@ -82,7 +86,8 @@ INSIDE_TOL = 0.01                # mm: the modified rudder may lie this far insi
 LAW_STYLE = (("low", ":"), ("high", "-."))    # how the curve view draws a curve's low and high law
 FILE_SETTINGS = {"sections": "n_sections", "points": "num_pts", "te_radius_mm": "te_radius_mm", "half": "half",
                  "strip_frac": "strip_frac", "tip_drop": "tip_drop", "keep_inside": "keep_inside",
-                 "inside_tol_mm": "inside_tol_mm"}       # a component file's settings -> the adapter's
+                 "inside_tol_mm": "inside_tol_mm", "gap_mm": "gap_mm",
+                 "xcad_units": "xcad_units"}             # a component file's settings -> the adapter's
 SKELETON_UNCHANGED = 90          # original loops drawn above H, at most (the tip and cap loops always)
 N_VIEW = 5                       # sections drawn in the Design tab's 3D view, from the root to H
 Z_STRETCH = 3.0                  # the 3D view stretches the thickness by this, so the polygons show
@@ -543,7 +548,8 @@ class RudderAdapter(REL.AdapterRelations):
     def save_file(self, path):
         """Write the set-up as a component file of kind rudder_h (xgeom_files.py): the original's files
         (relative to the file), the section degree, the full height, the settings (the number of sections and
-        of points a section, the TE radius, the half body, the strips, the original as the lower bound), each
+        of points a section, the TE radius, the half body, the strips, the original as the lower bound, the gap
+        above H to the original's first section kept, the XCAD file's units), each
         curve's points with its join at H or its two laws, and every variable's value, bounds, free flag and
         relation. load_params reads it back, rudder_modify.load_component for an optimiser; it is the file in
         use then. An unchanged set-up saves to the same bytes."""
@@ -563,9 +569,8 @@ class RudderAdapter(REL.AdapterRelations):
         name = os.path.basename(path)
         keep, settings, meta = dict(self.__dict__), dict(self.settings), copy.deepcopy(self.meta)
         try:
-            for k, q in FILE_SETTINGS.items():
-                if k in st:
-                    self.settings[q] = st[k]
+            for k, q in FILE_SETTINGS.items():           # the file's, else the defaults: not modify_control's
+                self.settings[q] = st[k] if k in st else RM.DEFAULT_SETTINGS[k]
             fit = (dict(p.fit_orders), bool(p.fit_free_heights))
             other = any(_same_file(p.files[k], self.files.get(k)) is False for k in RM.FILE_KEYS)
             if other or fit != (dict(self.settings["fit_orders"]), bool(self.settings["fit_free_heights"])):
@@ -576,6 +581,7 @@ class RudderAdapter(REL.AdapterRelations):
                 self.join = {c: "G1" for c in self.orig.names}
                 self.design = RM.baseline_design(self.orig, self.settings["h_max"], self.orders, self.join)
             self._apply_scale(1.0 if p.span is None else p.span / self.span0)            # its full height
+            self.settings["gap_mm"] = st.get("gap_mm", RM.DEFAULT_SETTINGS["gap_mm"])    # saved at that height
             space, design = RM.component_design(comp, self.orig.at_degree(p.degree), self.settings["te_radius_mm"])
             self.orig = space.orig
             self.orders, self.join, self.design = dict(space.orders), dict(space.join), design

@@ -29,6 +29,7 @@ These are X\_geom's public interface: change them only with a plan (section 5). 
 | Internals (for now) | a few attributes the 2D views still read | `design.curves`, `design.ctrl(curve)`, `adapter.settings["sections"]`, `rudder_modify.original_section_at` |
 | Vehicle | the parts and placement API | `PARTS`, `OWNS`, `COLLECTIONS`, `Placement` fields, `default_placement()`, `placement_problem()`, `assemble()` and its `info` keys |
 | Messages | how errors start, so the web app can explain them | `airfoil '<name>': not in …`, `; close: a, b, c`, `<path>, line <n>: …` |
+| CAD kernel | `cad_kernel.py`'s public functions with their parameters, and the words `surface_kind` returns, as at the 398a6c8 commit: the browser has its own implementation of each | `loft(wires, solid, ruled, max_degree=None)`, `mass_properties(shape, eps=1e-07)`, `surface_kind(face)` giving `plane` … `bspline` … `other` |
 
 ## Rules for changing things without breaking them
 
@@ -42,6 +43,7 @@ These are X\_geom's public interface: change them only with a plan (section 5). 
 8. **Same design, same bytes.** Saving an unchanged design should give a byte-identical file: no times, dates or random values in it. The rudder's `"written"` timestamp breaks this (section 7).
 9. **Keep identifiers apart from labels.** Labels, help text, menu wording and window layout can change any time. Key names, `kind` values, curve and variable names, and method names are the interface.
 10. **Keep the start of error messages.** The web app recognises some by how they start (section 2). Rewording the rest of a message is fine.
+11. **The CAD kernel only grows.** Add functions to `cad_kernel.py`; don't rename one, change its parameters or change what it returns. The contract test (section 8) holds the list as at the 398a6c8 commit and fails on a missing or changed one; a new function is a note there, so the browser's kernel adds it too.
 
 ## Changes that are always safe
 

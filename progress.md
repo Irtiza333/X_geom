@@ -1176,6 +1176,17 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   solid of 76 faces (its STEP 24 MB). 3. The settings table checked against the code (see the reply to Eddie):
   the rudder's gap_mm and xcad_units are not in the rudder_h file and still come from modify_control.py. Tests:
   contract 273.
+- The rudder's gap and XCAD units in its set-up file (29 Nov 2026; what item 3 of Eddie's requests found: the
+  rudder's CAD depended on modify_control.py beyond its component file). gap_mm (the original's loops kept
+  from H + gap_mm up: none for one modified step, H / (sections - 1), or a height in mm) and xcad_units (the
+  XCAD file's, m or mm) are now rudder_h settings like the others (xgeom_files.SETTINGS; rudder_modify's
+  SETTING_TYPES and DEFAULT_SETTINGS, none and m), saved with the set-up and taken by the adapter and
+  load_component; the gap as saved, at the set-up's full height (load_params does not stretch it again). A
+  file without them (from before) takes the defaults, which are modify_control.py's, so it builds the same
+  CAD; saved again it gains the two lines. load_params now takes every setting a file leaves out from
+  DEFAULT_SETTINGS, as load_component does, not from modify_control.py (which only a rudder started without a
+  set-up takes). For the web app: additive. Tests: tool 84 with the window, rudder_modify 150, files 60,
+  contract 273, relations 138; the Rudder folder tool 83, rudder_modify 150.
 
 ## Next steps
 
