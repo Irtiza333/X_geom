@@ -516,6 +516,7 @@ Code: `xgeom_relations.py` (`parse_law`, `sequence`, `min`/`max`), `rudder_modif
 # ---- placement
 # prop_x         1
 # prop_d         0.3
+# props          1
 # rudder_x       0.95
 # rudder_angle   45
 # rudders        4
@@ -540,6 +541,8 @@ Code: `xgeom_relations.py` (`parse_law`, `sequence`, `min`/`max`), `rudder_modif
   (prop_dx and rudder_dx, m from the hull's end) are refused, so an old file is not misread; fin_x and wing_x
   kept their names but were m from the nose before. Above: SUBOFF with the MSc blade and the wind-tunnel
   rudder, an illustration (the values are not a worked-out placement).
+- The counts: `props` 1 or 0 (no propeller; since 1 Dec 2026, absent: 1), `rudders` and `fins` 0 to 12,
+  `wings` 0 or 2. A component with its count 0 is not on the vehicle, not drawn and not in its CAD.
 - The run's design vector is the components' free var lines, named `<kind>.<var>` (for example
   `blade.pitch.v1`), with the file values as the baseline. samples: round-0 designs; batch: designs per infill
   round.
@@ -767,3 +770,11 @@ before; saved again it gains the two lines. The tool takes a file's settings as 
 it leaves out are the defaults, not modify_control.py's (which only a rudder started without a set-up takes).
 For the web app: additive (two optional keys; the rudder adapter's `settings` hold `gap_mm` and `xcad_units`
 from the file). The self-checks: the tool 84 with the window, rudder_modify 150, files 60, contract 273.
+
+1 Dec 2026: the propeller can be left off the vehicle as the appendages can (the user: the GUI offered no
+option to have no propeller): the placement key `props`, 1 (default) or 0, after `prop_d` in
+`xgeom_files.PLACEMENT_KEYS` and `xgeom_vehicle.Placement` (the same order); the Vehicle tab's Propeller row
+has a propellers box (0 or 1). For the web app: additive. An assembly file without the key reads as before
+(the propeller on); `xgeom_vehicle.active` leaves the blade out at 0 (its `COUNTS` has `"blade": "props"`), so
+`assemble` draws no blades or hub and gives no `prop_x`, and the Vehicle CAD builds no propeller; the vehicle
+set-up JSON's `placement` has `props`.

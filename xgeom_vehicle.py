@@ -17,6 +17,8 @@ intuitive, like hub starts at 1"):
     prop_d         the propeller's diameter in the vehicle (m): the blade design is scaled to it (its hub too);
                    default the design's own diameter when it is no larger than the hull's depth or breadth (the
                    larger), else half of that
+    props          1 (the propeller on the vehicle; default) or 0 (none: the hull and its appendages alone; 1 Dec
+                   2026, the user: the propeller set to 0 as the rudders, fins and wings can be)
     rudder_x       where the rudder root's trailing edge sits on the hull (with rudder_rake set: where its TE
                    line meets the hull), x/L (0 to 1); default the end of the tail (the start of the cap; with no
                    cap 5 % of L ahead of the end), further forward if the blades reach there: a quarter of the
@@ -85,7 +87,7 @@ MAX_RUDDERS = 12
 BLADE_EVERY = 4                  # every 4th section of the XCAD points file (and the last) per blade
 OWNS = {"hull": ("hull",), "blade": ("blades", "hub"), "rudder": ("rudders", "roots"), "fin": ("fins", "fin_roots"),
         "wing": ("wings", "wing_roots")}                                                    # a component's lines
-COUNTS = {"rudder": "rudders", "fin": "fins", "wing": "wings"}   # the placement's count of each appendage
+COUNTS = {"blade": "props", "rudder": "rudders", "fin": "fins", "wing": "wings"}   # each one's count in the placement
 PLACED = ("x_le", "x_te", "rho_le", "rho_te", "pitch", "gap", "depth", "dip", "rake", "x_hull",
           "slope")                                                       # per appendage, from place_rudder
 MAX_RAKE = 60.0                  # a set TE rake lies within +- this (deg)
@@ -95,6 +97,7 @@ MAX_RAKE = 60.0                  # a set TE rake lies within +- this (deg)
 class Placement:
     prop_x: float = 1.0
     prop_d: float = 0.25
+    props: int = 1
     rudder_x: float = 0.95
     rudder_angle: float = 180.0
     rudders: int = 4
@@ -517,6 +520,8 @@ def placement_problem(pl, length):
             return f"0 to {MAX_RUDDERS} rudders or fins (0: none)"
     if get("wings") is not None and get("wings") not in (0, 2):
         return "wings: 2 (the pair) or 0 (none)"
+    if get("props") is not None and get("props") not in (0, 1):
+        return "propellers: 1 or 0 (none)"
     if get("prop_x") is not None and not 0.0 <= get("prop_x") <= 2.0:
         return "the propeller's hub starts on the hull or behind it: x/L from 0 to 2 (1: the hull's aft end)"
     for k, what in (("rudder_x", "rudder's root TE"), ("fin_x", "fins' root LE"), ("wing_x", "wings' root LE")):
@@ -530,8 +535,8 @@ def placement_problem(pl, length):
 
 
 def active(parts, pl):
-    """The components the placement puts on the vehicle: the hull and the propeller, an appendage when its
-    count is not 0."""
+    """The components the placement puts on the vehicle: the hull, and the propeller and each appendage when
+    its count is not 0."""
     return [k for k in parts if k not in COUNTS or getattr(pl, COUNTS[k]) > 0]
 
 
@@ -571,7 +576,7 @@ def assemble(parts, pl):
     segs = {k: [] for k, _, _ in COLLECTIONS}
     segs["hull"] = list(parts["hull"]["lines"])
     info = {"length": L}
-    b = parts.get("blade")
+    b = parts.get("blade") if getattr(pl, "props", 1) > 0 else None
     if b:
         s = pl.prop_d / b["diameter"]
         x0 = prop_plane(L, pl, b)                             # the hub's forward end at prop_x L

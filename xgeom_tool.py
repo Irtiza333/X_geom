@@ -37,9 +37,11 @@ Vehicle
                  propeller  hub starts at x/L: the hub's forward end on the axis,
                             the blades at the hub's own offset (1: the hub's base on
                             the hull's aft end; default where the hub sits flush on
-                            the hull); D: its diameter in the vehicle, the design and
-                            its hub scaled to it (default the design's own when it is
-                            no larger than the hull's depth or breadth, else half that)
+                            the hull); propellers: 1, or 0 for none (the vehicle
+                            without it, its CAD too; since 1 Dec 2026); D: its diameter
+                            in the vehicle, the design and its hub scaled to it (default
+                            the design's own when it is no larger than the hull's depth
+                            or breadth, else half that)
                  rudder     root TE at x/L: where the root's trailing edge sits on
                             the hull (0 to 1; default the start of the cap, a quarter
                             of the propeller's D clear of the blades); rudders: how
@@ -397,7 +399,7 @@ RUDDER_NAMES = {"modify": "modify an existing rudder",           # the model mod
 NEW_RUDDER = os.path.join(HERE, "rudder.txt")                    # what a new rudder starts from
 VEHICLE = ("hull", "blade", "rudder", "fin", "wing")   # the vehicle's components, in the switcher's order
 NAMES = {"hull": "Hull", "blade": "Propeller", "rudder": "Rudder", "fin": "Fin", "wing": "Wing"}
-COUNTS = ("rudders", "fins", "wings")              # the Vehicle tab's whole numbers
+COUNTS = ("props", "rudders", "fins", "wings")     # the Vehicle tab's whole numbers
 POSITIONS = ("prop_x", "rudder_x", "fin_x", "wing_x")   # the Vehicle tab's positions along the hull: x/L (0 the
                                                          # nose, 1 the aft end), 5 decimals
 INK2, RED = "#52514e", "#e34948"
@@ -1040,6 +1042,7 @@ class App:
         scale = dict(from_=0.01, to=100.0, increment=0.05, width=6)
         count = dict(from_=0, to=XV.MAX_RUDDERS, increment=1, width=4)
         rows = [("Propeller", (("prop_x", "hub starts at x/L", dict(frac, to=2.0)),
+                               ("props", "propellers", dict(count, to=1)),
                                ("prop_d", "D (m)", dict(num, from_=0.001))), "show"),
                 ("Rudder", (("rudder_x", "root TE at x/L", frac), ("rudders", "rudders", count),
                             ("rudder_angle", "first at (deg)", angle), ("rudder_scale", "scale", scale)), "rake")]

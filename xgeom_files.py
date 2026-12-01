@@ -140,7 +140,7 @@ TITLES = {"blade": "distributions over r/R", **{k: "distributions over eta = y/s
           "bwb": "distributions over eta = y/span from the centre line",
           MODIFIED: "the curves from the root to H (what the var lines give; not read back)", "hull": "stations"}
 ASSEMBLY_COMPONENTS = ("hull", "blade", "rudder", "fin", "wing")
-PLACEMENT_KEYS = ("prop_x", "prop_d", "rudder_x", "rudder_angle", "rudders", "rudder_scale", "rudder_rake",
+PLACEMENT_KEYS = ("prop_x", "prop_d", "props", "rudder_x", "rudder_angle", "rudders", "rudder_scale", "rudder_rake",
                   "fin_x", "fins", "fin_angle", "fin_scale", "wing_x", "wings", "wing_angle", "wing_scale", "view")
 RUN_KEYS = ("samples", "batch", "seed", "cad_timeout_s")
 KEY_WIDTH = 14

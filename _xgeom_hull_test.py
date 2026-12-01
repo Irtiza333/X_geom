@@ -341,6 +341,14 @@ def test_vehicle(hull):
     _, info2 = XV.assemble(parts, pl2)
     check("the hub's start at x/L 1 on SUBOFF (its cap closes on the axis): not joined; at 1.01: 1 % of L behind",
           [info1["hub_gap"] is None, info2["hub_gap"] - 0.01 * L], [1, 0], 1e-12)
+    pl0 = XV.Placement(**{**pl.__dict__, "props": 0})
+    segs0, info0 = XV.assemble(parts, pl0)
+    check("propellers 0 (1 Dec 2026): no blades or hub, no propeller in the view's text or the rudders' gap to it, "
+          "left out of the vehicle (active); 0 and 1 allowed, 2 refused",
+          [len(segs0["blades"]), len(segs0["hub"]), "prop_x" in info0, "gap" in info0, "blade" in XV.active(parts, pl0),
+           len(segs0["rudders"]) == len(segs["rudders"]), "blade" in XV.active(parts, pl),
+           XV.placement_problem({"props": 0}, L) is None, XV.placement_problem({"props": 2}, L) is not None],
+          [0, 0, 0, 0, 0, 1, 1, 1, 1], 0)
 
     def round_hull(x):
         r = d.radius("r", np.array([x]))[0]
@@ -850,6 +858,27 @@ def test_gui():
         check("a negative propeller D is refused (red), the box shows the D in use",
               [app.status.cget("background") == XT.STATUS["error"][0], float(app.vset["prop_d"].get())],
               [1, app.placement.prop_d], 1e-12)
+        key1 = app._design_key("vehicle")
+        app.vset["props"].set(0)                                    # no propeller (1 Dec 2026)
+        app.on_vehicle()
+        app.update_views()
+        root.update()
+        on = XV.active({k: app._vehicle_part(k) for k in app.kinds if k in app.adapters}, app.placement)
+        drawn = [sum(1 for q in app.viewv.col[k].get_segments() if np.ptp(np.asarray(q), axis=0).max() > 0)
+                 for k in ("blades", "hub")]                         # an empty collection holds one point
+        none = [app.placement.props] + drawn + ["prop_x" in app._vinfo, "blade" in on,
+                                                app._design_key("vehicle") != key1]
+        app.vset["props"].set(2)                                    # 0 or 1: refused
+        app.on_vehicle()
+        refused2 = app.status.cget("background") == XT.STATUS["error"][0] and app.vset["props"].get() == "0"
+        app.vset["props"].set(1)
+        app.on_vehicle()
+        app.update_views()
+        root.update()
+        check("propellers 0 in the Vehicle tab: no blades or hub drawn, the propeller left out of the vehicle and "
+              "its CAD (a new vehicle design key); 2 refused (the box shows 0); 1: drawn again",
+              none + [refused2, app.placement.props, len(app.viewv.col["blades"].get_segments()) == n7],
+              [0, 0, 0, 0, 0, 1, 1, 1, 1], 0)
         app.elliptic.set(True)
         app.on_elliptic()
         app.set_value("rp", 0.2, None)

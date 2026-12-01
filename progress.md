@@ -1187,6 +1187,15 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   DEFAULT_SETTINGS, as load_component does, not from modify_control.py (which only a rudder started without a
   set-up takes). For the web app: additive. Tests: tool 84 with the window, rudder_modify 150, files 60,
   contract 273, relations 138; the Rudder folder tool 83, rudder_modify 150.
+- No propeller on the vehicle (1 Dec 2026; the user: the GUI offered no option to have no propeller, while the
+  other components can be set to 0). New placement count `props`, 1 (default) or 0, after prop_d in
+  xgeom_vehicle.Placement and xgeom_files.PLACEMENT_KEYS (the same order); the Vehicle tab's Propeller row has a
+  propellers box (0 or 1; 2 is refused). At 0 the propeller is left out as an appendage with its count 0 is
+  (xgeom_vehicle.COUNTS has "blade": "props", so active() drops it, and assemble() places no blades): no blades
+  or hub drawn, no propeller in the view's text, and Vehicle CAD builds the hull and the appendages only. For
+  the web app: additive (an assembly file without props reads as before, the propeller on; the vehicle set-up
+  JSON's placement gains props). Tests: hull 67 with the window (the placement and the tab), wing 80, files
+  60, contract 273, tool 84; the Rudder folder tool 83.
 
 ## Next steps
 
