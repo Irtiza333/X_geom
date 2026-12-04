@@ -61,8 +61,8 @@ def blade_at(d, c, u):
 
 def test_text(tmp):
     print("\nthe component file's text")
-    head = ["# XGeom component", "# kind  blade", "# diameter_m  1.4", "# blades  5", "# section  naca2412",
-            "# r/R  P/D  c/D  t/c  f/c  skew_deg  rake/D"]
+    head = ["# XGeom component", "# format  2", "# kind  blade", "# diameter_m  1.4", "# blades  5",
+            "# section  naca2412", "# r/R  P/D  c/D  t/c  f/c  skew_deg  rake/D"]
     rows = ["0.2  1.0  0.2  0.1  0.02  0  0", "0.5  1.1  0.3  0.06  0.02  5  0", "0.8  1.0  0.3  0.04  0.01  10  0",
             "1.0  0.9  0.1  0.02  0.005  15  0"]
     good = text_file(tmp, "good.txt", head + rows)
@@ -72,26 +72,59 @@ def test_text(tmp):
            comp.table.shape[0]], [1, 1, 1, 7, 4], 0)
     bad = {
         "not a component file": ["# XGeom blade parameters"] + head[1:] + rows,
-        "no kind line": head[:1] + head[2:] + rows,
-        "an unknown key": head[:5] + ["# sectoin  naca2412"] + head[5:] + rows,
-        "a settings key of another kind": head[:5] + ["# change_points  3"] + head[5:] + rows,
+        "no kind line": head[:2] + head[3:] + rows,
+        "an unknown key": head[:6] + ["# sectoin  naca2412"] + head[6:] + rows,
+        "a settings key of another kind": head[:6] + ["# change_points  3"] + head[6:] + rows,
         "a wrong column line": head[:-1] + ["# r/R  P/D  c/D  t/c  f/c  rake/D  skew_deg"] + rows,
         "a row of 6 numbers": head + rows[:-1] + ["1.0  0.9  0.1  0.02  0.005  15"],
         "a header line under the table": head + rows[:2] + ["# note  late"] + rows[2:],
-        "a var line of 4 fields": head[:5] + ["# var  radius  0.7  0.5  0.9"] + head[5:] + rows,
-        "a var line with low above high": head[:5] + ["# var  radius  0.7  0.9  0.5  Y"] + head[5:] + rows,
-        "a curve form the kind has not": head[:5] + ["# curve  pitch  cst 4"] + head[5:] + rows,
-        "bezier1 with no number of points": head[:5] + ["# curve  pitch  bezier1"] + head[5:] + rows,
-        "a key given twice": head[:5] + ["# blades  6"] + head[5:] + rows,
+        "a var line of 4 fields": head[:6] + ["# var  radius  0.7  0.5  0.9"] + head[6:] + rows,
+        "a var line with low above high": head[:6] + ["# var  radius  0.7  0.9  0.5  Y"] + head[6:] + rows,
+        "a curve form the kind has not": head[:6] + ["# curve  pitch  cst 4"] + head[6:] + rows,
+        "bezier1 with no number of points": head[:6] + ["# curve  pitch  bezier1"] + head[6:] + rows,
+        "a key given twice": head[:6] + ["# blades  6"] + head[6:] + rows,
+        "a newer format (3)": head[:1] + ["# format  3"] + head[2:] + rows,
+        "a format that is no whole number": head[:1] + ["# format  two"] + head[2:] + rows,
     }
     got = [refused(XF.read_component, text_file(tmp, f"bad{i}.txt", lines)) for i, lines in enumerate(bad.values())]
     check("refused: " + ", ".join(bad), got, [1] * len(bad), 0)
     comp.notes = ["a note", "another"]
     path = XF.write_component(os.path.join(tmp, "again.txt"), comp)
     back = XF.read_component(path)
-    check("written and read back: notes, geometry, table", [back.notes == comp.notes, back.geometry == comp.geometry,
-                                                            float(np.abs(back.table - comp.table).max())],
-          [1, 1, 0], 0)
+    check("written and read back: notes, geometry, table; the blade's format line (2) second",
+          [back.notes == comp.notes, back.geometry == comp.geometry, float(np.abs(back.table - comp.table).max()),
+           open(path).read().split("\n")[1].split() == ["#", "format", "2"], back.format], [1, 1, 0, 1, 2], 0)
+    # a format 1 blade file (before 3 Dec 2026): its rake/D held the generator rake plus twice the skew-induced
+    # rake, skew_deg P/D / 180 more; read_component converts it
+    rows1 = ["0.2  1.0  0.2  0.1  0.02  0  0.010", "0.5  1.1  0.3  0.06  0.02  5  0.045",
+             "0.8  1.0  0.3  0.04  0.01  10  0.080", "1.0  0.9  0.1  0.02  0.005  15  0.100"]
+    old1 = text_file(tmp, "format1.txt", [head[0]] + head[2:6] + [
+        "# curve  rake  bezier1 2", "# var  rake.v0  0.010  -0.2  0.2  Y", "# var  rake.v1  0.100  -0.2  0.2  Y",
+        "# vary  skew  Y", "# vary  rake  Y  -0.2  0.2"] + head[6:] + rows1)
+    c1 = XF.read_component(old1)
+    want = [0.010, 0.045 - 5 * 1.1 / 180.0, 0.080 - 10 * 1.0 / 180.0, 0.100 - 15 * 0.9 / 180.0]
+    again = XF.read_component(XF.write_component(os.path.join(tmp, "format2.txt"), c1))
+    check("a format 1 blade file (no format line): rake/D less skew_deg P/D / 180, the generator rake; its rake "
+          "curve the table, its var lines and the vary line's range gone, a note; written as format 2 and read "
+          "back the same, not converted twice",
+          [float(np.abs(c1.column("rake/D") - want).max()), c1.format, c1.curves["rake"] == ("table", None),
+           len(c1.vars), c1.vary["rake"] == (True, None, None), c1.vary["skew"] == (True, None, None),
+           c1.notes[-1].startswith(XF.RAKE_NOTE), float(np.abs(again.table - c1.table).max()) < 1e-8,
+           again.notes == c1.notes], [0, 2, 1, 0, 1, 1, 1, 1, 1], 1e-15)
+    tied = text_file(tmp, "format1_tied.txt", [head[0]] + head[2:6] + [
+        "# curve  rake  bezier1 2", "# var  rake.v0  0.010  -0.2  0.2  Y", "# var  rake.v1  0.100  -0.2  0.2  Y",
+        "# var  radius  0.7  0.5  0.9  Y  < 10*rake.v1"] + head[6:] + rows1)
+    fin = text_file(tmp, "fin_format.txt", ["# XGeom component", "# format  2", "# kind  fin", "# span_mm  100",
+                                            "# section  naca0012",
+                                            "# eta pitch_deg chord_mm t/c f/c sweep_mm rake_mm",
+                                            "0 0 50 0.12 0 0 0", "1 0 40 0.12 0 10 0"])
+    fin1 = text_file(tmp, "fin_format1.txt", open(fin).read().replace("# format  2", "# format  1").split("\n")[:-1])
+    check("refused: a format 1 blade file with a variable tied to the rake's; a fin file of format 2 (a fin's is "
+          "1: 'made by a newer XGeom'); a fin's '# format 1' reads, and a fin is written without the line",
+          [refused(XF.read_component, tied), refused(XF.read_component, fin),
+           XF.read_component(fin1).format,
+           any(t.startswith("# format") for t in XF.component_text(XF.read_component(fin1)).split("\n"))],
+          [1, 1, 1, 0], 0)
     old = {kind: text_file(tmp, f"old_{kind}.dat", [f"# XGeom {word} parameters", "# span_mm  200",
                                                     "# r/R  P/D  c/D  t/c  f/c  skew_deg  rake/D", "0 1 2 3 4 5 6"])
            for word, kind in (("propeller blade", "blade"), ("wing", "wing"), ("fin", "fin"), ("hull", "hull"))}

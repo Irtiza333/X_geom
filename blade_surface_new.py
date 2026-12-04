@@ -577,8 +577,9 @@ class BladeSurface:
         rake = np.asarray(self.Rake(r), dtype=float) * d
         Rr = r * (d / 2.0)
 
-        # Exactly para.py's mapping (TM 2013-177 Eqs. 23-24 in expanded form).
-        xp = (-rake + Rr * np.deg2rad(skew_deg) * np.tan(phi)
+        # Exactly para.py's mapping (TM 2013-177 Eqs. 23-24 in expanded form; Carlton Eq. 3.17:
+        # -(generator rake + skew-induced rake), the latter with a + sign until 2026-10-26).
+        xp = (-(rake + Rr * np.deg2rad(skew_deg) * np.tan(phi))
               + (0.5 * chord - x_c) * np.sin(phi) + y_c * np.cos(phi))
         ang = np.deg2rad(
             skew_deg - (180.0 * ((0.5 * chord - x_c) * np.cos(phi)

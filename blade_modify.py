@@ -15,6 +15,7 @@ table file has no curve or var lines (write_params writes one), only the geometr
 table:
 
     # XGeom component
+    # format        2
     # kind          blade
     # name          msc_blade
     # ---- geometry
@@ -75,7 +76,12 @@ table:
     t/c, f/c       maximum thickness and camber over the chord (para.py's
                    MaxThickness and MaxCamber)
     skew_deg       skew angle, deg
-    rake/D         rake over the diameter
+    rake/D         the generator rake over the diameter: para.py and BladeSurface
+                   place a section at x = -(rake + r skew tan(phi)), Carlton Eq.
+                   3.17, the skew-induced rake on top of it. The file's format 2
+                   (3 Dec 2026): a format 1 file held the generator rake plus
+                   twice the skew-induced rake (para.py's sign until then), and
+                   xgeom_files.read_component converts it, the same blade
     vary           which parameters change, one line each: '# vary <name> Y|N [low high]'
                    (blade_vary.py) with <name> one of pitch, chord, thickness, camber, skew, rake (the
                    distributions), radius, hub_radius, hub_height (m) and, for a conic hub,
@@ -86,9 +92,8 @@ table:
                    radius or height held. A name not listed is N. A table file with no vary
                    line: every distribution a fitted Bezier curve and blade_control.FREE
                    free. Nothing Y: the original blade (blade_control.py writes
-                   it and its CAD only). x_blade_new's pipeline (Initial_sampling.py)
-                   reads the same lines for pitch and chord (para_control), else the
-                   free var lines.
+                   it and its CAD only). An optimization campaign takes its design
+                   space from a set-up's var lines (xgeom_space.py, Initial_sampling.py).
 
 Between the rows a distribution is the cubic spline through them: the file's
 shape, the reference the design is compared with. load_component reads a
@@ -166,7 +171,7 @@ DESCRIPTIONS = {
     "thickness": "maximum thickness over the chord, t/c",
     "camber": "maximum camber over the chord, f/c",
     "skew": "skew angle, deg",
-    "rake": "rake over the diameter, rake/D",
+    "rake": "generator rake over the diameter, rake/D",
 }
 HUB_KEYS = {"hub_base": "hub_base_m", "hub_top": "hub_top_m", "hub_x": "hub_x_m"}   # the slots' file keys
 HUB_EXTENDS = ("fore", "aft", "both")   # which end of the hub moves when its height changes (the setting hub_extends)

@@ -32,7 +32,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ALL = importlib.util.find_spec("wing_modify") is not None      # the blade, the wing and the hull are here
 if ALL:
     import blade_modify as BM
-    import blade_vary
     import hull_modify as HM
     import wing_modify as WM
     import xgeom_files as XF
@@ -365,9 +364,6 @@ def test_spaces(tmp):
     check("the blade's component file: the relations written on the var lines and read back; a rewrite the same file",
           [relations_of(l2.space) == relations_of(sb), len(l2.space.names), filecmp.cmp(p1, p2, shallow=False),
            len(l2.space.design_violations(l2.design))], [1, nb - 1, 1, 0], 0)
-    free = blade_vary.read_free(p1)
-    check("blade_vary.read_free (Initial_sampling) reads var lines that carry a relation",
-          [free["pitch"].on, free["chord"].on, free["thickness"].on], [1, 1, 0], 0)
 
     lh = HM.load_component(os.path.join(HERE, "suboff_hull.txt"))
     sh = lh.space

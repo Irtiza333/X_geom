@@ -46,9 +46,12 @@ How (per blade, the one --blade picks, the first found by default):
   skew      theta_root - theta of the reference point half the chord c' from
             the LE on the nose-tail line, deg (para.py puts the root's skew at
             0: the root's reference point sets theta_root)
-  rake      x0 - x of the reference point + r skew tan(phi), over D, with x0
-            the generator line (--x0, mm in the file's frame along the axis;
-            default the root's reference point, so the root's rake is 0)
+  rake      the generator rake: x0 - x of the reference point - r skew
+            tan(phi), over D, with x0 the generator line (--x0, mm in the
+            file's frame along the axis; default the root's reference point, so
+            the root's rake is 0). para.py places a section at x = -(i_G + r
+            theta_s tan(phi)), Carlton Eq. 3.17 (until 3 Dec 2026 it had the
+            skew-induced rake with the other sign, and this line a +)
   tip       the row at r/R 1 continued from the last three cuts (a quadratic
             per column); --tip-pitch sets its P/D (a drawing's value)
   hub       not read from the file: --hub BASE TOP HEIGHT X (mm; prop_hub.py's
@@ -602,7 +605,7 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
     rr = r_mm / R
     phi = np.array([s["phi"] for s in secs])
     skew = theta_ref - np.array([s["theta"] for s in secs])                                   # rad
-    rake = x0 - np.array([s["x"] for s in secs]) + r_mm * skew * np.tan(phi)                   # mm
+    rake = x0 - np.array([s["x"] for s in secs]) - r_mm * skew * np.tan(phi)   # mm: the generator rake (para.py)
     D = 2.0 * R
     cols = {"P/D": 2.0 * np.pi * r_mm * np.tan(phi) / D,
             "c/D": np.array([s["c"] for s in secs]) / D / taper(rr),

@@ -102,10 +102,11 @@ def para(MaxCamber, Pitch, ChordLength, MaxThickness, SkewAngle, Rake, R_values,
 
         for w in range(len(x_c)):
             # Upper surface
-            # Calculate xp
-            x_u_p[w] = (-Rake_at_R[i] + 
-                       (R_values[i] * (d / 2)) * np.deg2rad(skew_angle_at_R[i]) * np.tan(pitch[i]) + 
-                       (0.5 * chord_len[i] - x_c[w]) * np.sin(pitch[i]) + 
+            # Calculate xp: -(generator rake + skew-induced rake), Carlton Eq. 3.17 (the skew-induced
+            # rake had a + sign until 2026-10-26; see BASE_RAKE in x_blade_new.py)
+            x_u_p[w] = (-(Rake_at_R[i] +
+                         (R_values[i] * (d / 2)) * np.deg2rad(skew_angle_at_R[i]) * np.tan(pitch[i])) +
+                       (0.5 * chord_len[i] - x_c[w]) * np.sin(pitch[i]) +
                        y_u_L[w] * np.cos(pitch[i]))
             
             # Calculate yp
@@ -124,9 +125,9 @@ def para(MaxCamber, Pitch, ChordLength, MaxThickness, SkewAngle, Rake, R_values,
 
             # Lower surface
             # Calculate xp
-            x_b_p[w] = (-Rake_at_R[i] + 
-                       (R_values[i] * (d / 2)) * np.deg2rad(skew_angle_at_R[i]) * np.tan(pitch[i]) + 
-                       (0.5 * chord_len[i] - x_c[w]) * np.sin(pitch[i]) + 
+            x_b_p[w] = (-(Rake_at_R[i] +
+                         (R_values[i] * (d / 2)) * np.deg2rad(skew_angle_at_R[i]) * np.tan(pitch[i])) +
+                       (0.5 * chord_len[i] - x_c[w]) * np.sin(pitch[i]) +
                        y_b_L[w] * np.cos(pitch[i]))
             
             # Calculate yp

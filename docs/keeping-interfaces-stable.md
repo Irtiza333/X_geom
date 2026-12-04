@@ -21,7 +21,7 @@ These are X\_geom's public interface: change them only with a plan (section 5). 
 | Area | What the web app uses | Examples |
 | --- | --- | --- |
 | Module names | the modules each component needs, imported by name | `xgeom_hull`, `hull_modify`, `blade_modify`, `blade_control`, `x_blade_new`, `prop_hub`, `blade_sections`, `xgeom_rudder`, `rudder_modify`, `bezier_section`, `modify_control`, `xgeom_wing`, `wing_modify`, `xgeom_vehicle`, `xgeom_files`, `airfoils` |
-| Component files | the first line, every key's name, unit and meaning, the defaults, LF line endings, and the same bytes when an unchanged file is saved again | `# XGeom component`, `# kind fin`, `span_mm`, `hub_base_m`, `section`, `part` |
+| Component files | the first line, the format line where a kind has one, every key's name, unit and meaning, the defaults, LF line endings, and the same bytes when an unchanged file is saved again | `# XGeom component`, `# format 2` (blade), `# kind fin`, `span_mm`, `hub_base_m`, `section`, `part` |
 | Assembly files | the first line, the component and placement keys, the run keys | `# XGeom assembly`, `PLACEMENT_KEYS`, `RUN_KEYS` |
 | Adapters | the methods and what they return | `meta`, `names`, `bounds(name)`, `is_free(name)`, `set(name, value)`, `n_free()`, `global_rows()`, `curve_rows(curve)`, `summary()`, `describe(curve)`, `save_file(path)`, `load_params(path)` |
 | Form changes | the methods behind the Settings controls | `set_order`, `set_sections`, `set_segments`, `set_blades`, `set_elliptic`, `set_degree`, `set_span`, `set_tangent`, `set_changes`, `set_hub_shape` |
@@ -63,7 +63,7 @@ The tip cap and the tilted tip (17–18 Nov) were almost entirely of this kind. 
 
 Some changes are worth a break, like x/L positions. Make them planned rather than surprising:
 
-1. **Give the files a format number.** Add a line after the first, `# format 2` (a file without one counts as format 1). Raise it whenever a file's keys change: added, renamed, or with a new meaning.
+1. **Give the files a format number.** Add a line after the first, `# format 2` (a file without one counts as format 1). Raise it whenever a file's keys change: added, renamed, or with a new meaning. In place since 3 Dec 2026, per kind (`xgeom_files.FORMATS`): blade files are format 2, in which `rake/D` is the generator rake; `read_component` converts a format 1 blade file and refuses a newer format than it knows. A kind still at format 1 writes no line, so its files are the same bytes as before.
 2. **Read older formats, and convert them.** The reader knows exactly what changed between versions, so `prop_dx` becomes `prop_x` and the metres become x/L in one place. Old files then open everywhere, desktop and web alike.
 3. **Refuse newer formats with a clear message**, for example "made by a newer XGeom (format 3); this one reads up to format 2". Today an older copy says `'cap_loops' is not a key`, which is true but doesn't tell anyone to update. Keep refusing unknown keys within a format: ignoring one could silently change the geometry (an ignored `cap` drops the tip cap).
 4. **Batch the breaks.** Several renames in one format change are cheaper for the web side than one per week. Each break means a sync, a bridge change and new tests.

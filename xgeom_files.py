@@ -12,6 +12,7 @@ content gives the same bytes on any machine.
 Component file ('#' lines are the header, the rest is one table, which np.loadtxt reads):
 
     # XGeom component
+    # format        2                            the file format of its kind (FORMATS; absent: 1)
     # kind          blade                        blade, rudder, fin, wing, bwb, rudder_h or hull
     # name          msc_blade
     # note          free text (any number of note lines)
@@ -31,6 +32,12 @@ Component file ('#' lines are the header, the rest is one table, which np.loadtx
     # r/R  P/D  c/D  t/c  f/c  skew_deg  rake/D    the last '#' line above the table names its columns
       0.18000000  1.24135133  ...
 
+    format  the format of a file of its kind, a whole number (FORMATS; a file without the line is format 1, and
+            a kind at format 1 writes none). It rises when a key or a column changes its meaning: read_component
+            converts an older file (_upgrade) and refuses a newer one. A blade file is format 2 since 3 Dec 2026:
+            rake/D is the generator rake i_G / D (Carlton Eq. 3.17: a section sits at x = -(i_G + r theta_s
+            tan(phi)); para.py had the skew-induced rake with the other sign until then, so a format 1 file's
+            rake/D holds i_G plus twice the skew-induced rake)
     kind    what the file describes; it decides the keys (GEOMETRY, SETTINGS) and the columns (COLUMNS)
     name    a short name (default: the file's name)
     note    free text, kept and written back
@@ -76,6 +83,18 @@ Assembly file:
     # seed           20261010
     # cad_timeout_s  2000
 
+Sample file (3 Dec 2026): one design of a set-up for the optimization workflow, the values of the set-up's free
+variables and nothing else. Initial_sampling.py writes one per design, xgeom_headless.py builds its CAD from it
+and the set-up (xgeom_space.py puts the values into the set-up's design space):
+
+    # XGeom sample
+    # setup          ../../my_blade.txt          the set-up it is a design of (a component file), relative to
+    # case           12                          this file; the case number (optional)
+    # note           round 0                     free text (any number of note lines)
+    pitch.v1         1.1032                      '<variable> <value>', every free variable of the set-up once:
+    pitch.v4         1.3105                      its value, also where the optimiser's entry is a fraction
+    ...
+
     import xgeom_files as XF
     comp = XF.read_component("msc_blade.txt")              # the text: kind, geometry, curves, vars, table
     XF.write_component("copy.txt", comp)
@@ -100,9 +119,12 @@ import xgeom_relations as REL
 
 COMPONENT = "# XGeom component"
 ASSEMBLY = "# XGeom assembly"
+SAMPLE = "# XGeom sample"
 PLANAR = ("rudder", "fin", "wing", "bwb")         # bwb: a blended wing body (20 Nov 2026)
 MODIFIED = "rudder_h"                             # the rudder modified below H (rudder_modify.py; 26 Nov 2026)
 KINDS = ("blade",) + PLANAR + (MODIFIED, "hull")
+FORMATS = {"blade": 2}                            # a kind's file format (a kind not here: 1, no format line);
+                                                  # blade 2: rake/D the generator rake (3 Dec 2026, _upgrade)
 JOINS = ("G1", "G0")                              # how a rudder_h curve joins the original at H
 CAP_KEYS = {"scaled": ("cap_k_le", "cap_k_te", "cap_b1", "cap_b2", "cap_p", "cap_q"),
             "radius": ("cap_h_le_mm", "cap_h_te_mm", "cap_b1_mm", "cap_b2_mm", "cap_crown_radius_mm",
@@ -196,6 +218,7 @@ class Component:
     path: str = ""
     joins: dict = field(default_factory=dict)
     laws: dict = field(default_factory=dict)
+    format: int = 1                                # as the file had it (read_component then converts it)
 
     def column(self, name):
         return np.array(self.table[:, self.columns.index(name)], dtype=float)
@@ -238,6 +261,22 @@ class Loaded:
     extra: dict
 
 
+@dataclass
+class Sample:
+    """A sample file's content: the set-up it is a design of (a component file's path as written, relative to
+    the sample file), its case number (None when the file gives none), its notes and the free variables' values
+    ({name: value}, in file order)."""
+    setup: str = ""
+    case: int = None
+    notes: list = field(default_factory=list)
+    values: dict = field(default_factory=dict)
+    path: str = ""
+
+    def setup_path(self):
+        """The absolute path of the set-up file."""
+        return resolve(self.setup, os.path.dirname(os.path.abspath(self.path)))
+
+
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
@@ -261,6 +300,10 @@ def is_component(path):
 
 def is_assembly(path):
     return _norm(first_line(path)) == _norm(ASSEMBLY)
+
+
+def is_sample(path):
+    return _norm(first_line(path)) == _norm(SAMPLE)
 
 
 def component_kind(path):
@@ -434,6 +477,10 @@ def read_component(path):
             comp.name = rest
         elif key == "note":
             comp.notes.append(rest)
+        elif key == "format":
+            if not rest.isdigit() or int(rest) < 1:
+                raise ValueError(f"{where}: format is a whole number, 1 or more")
+            comp.format = int(rest)
         elif key in keys:
             if not rest:
                 raise ValueError(f"{where}: {key} needs a value")
@@ -470,7 +517,45 @@ def read_component(path):
         raise ValueError(f"{path}: the table needs 2 rows at least")
     comp.columns, comp.table = tuple(cols), np.array(rows, dtype=float)
     comp.name = comp.name or os.path.splitext(os.path.basename(path))[0]
+    newest = FORMATS.get(kind, 1)
+    if comp.format > newest:
+        raise ValueError(f"{path}: made by a newer XGeom (format {comp.format}); this one reads a {kind} file up "
+                         f"to format {newest}")
+    if comp.format < newest:
+        _upgrade(comp)
     return comp
+
+
+RAKE_NOTE = ("rake/D converted to the generator rake (a format 1 file: it held the generator rake plus twice the "
+             "skew-induced rake)")
+
+
+def _upgrade(comp):
+    """A component of an older format as the newest of its kind (FORMATS), in place.
+
+    blade 1 -> 2 (3 Dec 2026): rake/D becomes the generator rake i_G / D. para.py and BladeSurface place a
+    section at x = -(i_G + r theta_s tan(phi)) (Carlton Eq. 3.17); until then they had the skew-induced rake, r
+    theta_s tan(phi) = theta_s (P/D) D / (2 pi), with the other sign, so a format 1 file's rake/D is i_G / D plus
+    twice that over D: the column less skew_deg (P/D) / 180 at every row gives the same blade. A rake curve
+    with var lines (a Bezier of the old numbers) becomes the table, the converted column, and its var lines
+    go: the product of the skew and the pitch is no Bezier of its form. A vary line's range for the rake goes
+    too (its values were the old ones). A note says so."""
+    if comp.kind == "blade" and comp.format < 2:
+        j = comp.columns.index("rake/D")
+        comp.table[:, j] -= comp.column("skew_deg") * comp.column("P/D") / 180.0
+        gone = [n for n in comp.vars if n.split(".")[0] == "rake"]
+        for n, q in comp.vars.items():
+            if n not in gone and any("rake." in t for t in (q.relation, q.lo_expr, q.hi_expr)):
+                raise ValueError(f"{comp.path}: a format 1 blade file whose variable {n} depends on the rake's: its "
+                                 f"rake cannot be converted to the generator rake here (drop that relation first)")
+        for n in gone:
+            del comp.vars[n]
+        if "rake" in comp.curves:
+            comp.curves["rake"] = ("table", None)
+        if "rake" in comp.vary:
+            comp.vary["rake"] = (comp.vary["rake"][0], None, None)
+        comp.notes.append(RAKE_NOTE + ("; its curve now the table" if gone else ""))
+    comp.format = FORMATS.get(comp.kind, 1)
 
 
 def _read_modified_curve(comp, parts, where):
@@ -603,7 +688,8 @@ def _key(k, v):
 
 def component_text(comp):
     """The text of a component file."""
-    out = [COMPONENT, _key("kind", comp.kind), _key("name", comp.name or "component")]
+    out = [COMPONENT] + ([_key("format", FORMATS[comp.kind])] if FORMATS.get(comp.kind, 1) > 1 else [])
+    out += [_key("kind", comp.kind), _key("name", comp.name or "component")]
     out += [_key("note", n) for n in comp.notes]
     if comp.geometry:
         out.append("# ---- geometry")
@@ -763,5 +849,74 @@ def write_assembly(path, asm):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="\n") as fh:
         fh.write(assembly_text(asm))
+    return path
+
+
+# --------------------------------------------------------------------------
+# The sample file
+# --------------------------------------------------------------------------
+
+def read_sample(path):
+    """The Sample of a sample file (see the module docstring); ValueError naming the line for anything it
+    cannot read."""
+    with open(path) as fh:
+        lines = fh.read().split("\n")
+    if not lines or _norm(lines[0]) != _norm(SAMPLE):
+        raise ValueError(f"{path}: not a sample file (its first line is not '{SAMPLE}')")
+    out = Sample(path=os.path.abspath(path))
+    for k, line in enumerate(lines[1:], start=2):
+        text = line.strip()
+        where = f"{path}, line {k}"
+        if not text:
+            continue
+        if text.startswith("#"):
+            parts = text.lstrip("#").split()
+            if not parts or parts[0].startswith("---"):
+                continue
+            key, rest = parts[0], text.lstrip("#").strip()[len(parts[0]):].strip()
+            if out.values:
+                raise ValueError(f"{where}: a header line under the values")
+            if key == "note":
+                out.notes.append(rest)
+            elif key == "setup" and rest and not out.setup:
+                out.setup = rest
+            elif key == "case" and rest.isdigit() and out.case is None:
+                out.case = int(rest)
+            else:
+                raise ValueError(f"{where}: a sample file's header has 'setup <file>', 'case <whole number>' and "
+                                 f"'note <text>', each once but the notes; not '{text}'")
+            continue
+        parts = text.split()
+        try:
+            name, value = parts[0], float(parts[1]) if len(parts) == 2 else None
+        except ValueError:
+            value = None
+        if value is None or not np.isfinite(value):
+            raise ValueError(f"{where}: '<variable> <value>', not '{text}'")
+        if name in out.values:
+            raise ValueError(f"{where}: {name} is given twice")
+        out.values[name] = value
+    if not out.setup:
+        raise ValueError(f"{path}: no 'setup' line (the set-up file the sample is a design of)")
+    if not out.values:
+        raise ValueError(f"{path}: no values")
+    return out
+
+
+def sample_text(sample):
+    out = [SAMPLE, _key("setup", sample.setup)]
+    if sample.case is not None:
+        out.append(_key("case", int(sample.case)))
+    out += [_key("note", n) for n in sample.notes]
+    w = max([len(n) for n in sample.values] + [KEY_WIDTH + 1])
+    out += [f"{n:<{w}s} {num(v, 12)}" for n, v in sample.values.items()]
+    return "\n".join(out) + "\n"
+
+
+def write_sample(path, sample):
+    """Write a sample file (read_sample reads it back: the values to 12 figures; LF line endings)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", newline="\n") as fh:
+        fh.write(sample_text(sample))
     return path
 

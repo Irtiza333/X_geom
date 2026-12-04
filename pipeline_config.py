@@ -4,6 +4,10 @@ Shared paths for the Prop_hull surrogate pipeline.
 Set DATA_DIR for this campaign and INFILL_ROUND for each iteration.
 Round 0 creates initial proposals; rounds 1+ use earlier training tables.
 All scripts import paths from here instead of hard-coding filenames.
+
+The campaign folder is ROOT, this file's folder, unless a script is given another (infill_paths' root, the
+scripts' --root): its Training_3d holds the rounds' tables, samples/<tag>/ a sample file per design
+(Initial_sampling.py) and geometry/<tag>/ their CAD (xgeom_headless.py).
 """
 
 from pathlib import Path
@@ -50,19 +54,6 @@ def training_data_files(before_round=None, data_dir=None):
             for r in sorted(rounds) if before_round is None or r < before_round]
 
 
-def initial_sampling_paths():
-    """Output paths for Initial_sampling.py."""
-    geometry_dir = ROOT / "geometry" / INITIAL_TAG
-    return {
-        "existing_input": ROOT / f"rejected_{INITIAL_TAG}_control_points.txt",
-        "generated": ROOT / f"generated_{INITIAL_TAG}_control_points.txt",
-        "accepted": ROOT / f"input__var_values_{INITIAL_TAG}.dat",
-        "rejected": ROOT / f"rejected_{INITIAL_TAG}_control_points.txt",
-        "plot": ROOT / f"{INITIAL_TAG}_samples.png",
-        "geometry_dir": geometry_dir,
-    }
-
-
 def cad_output_paths(case_id, geometry_dir=None):
     """Per-case geometry files (ORCA coordinates, IGES, optional STL)."""
     case_id = int(case_id)
@@ -75,18 +66,27 @@ def cad_output_paths(case_id, geometry_dir=None):
     }
 
 
-def infill_paths(round_num=None, data_dir=None):
-    """Standard filenames for one round (suggest → CFD → training).
+def round_tag(round_num):
+    """'initial' for round 0, 'infill<r>' after."""
+    return "initial" if int(round_num) == 0 else f"infill{int(round_num)}"
+
+
+def infill_paths(round_num=None, data_dir=None, root=None):
+    """Standard filenames for one round (suggest → CAD → CFD → training).
 
     Round 0 is the initial sampling round and is tagged 'initial' so it is not
     confused with the actual infill rounds (1, 2, ...) that follow.
+    root: the campaign folder (default ROOT): its Training_3d (or data_dir), samples and geometry folders.
     """
     r = INFILL_ROUND if round_num is None else int(round_num)
     if r < 0:
         raise ValueError("INFILL_ROUND must be nonnegative")
-    folder = Path(DATA_DIR if data_dir is None else data_dir)
-    tag = "initial" if r == 0 else f"infill{r}"
+    base = ROOT if root is None else Path(root)
+    folder = Path(data_dir) if data_dir is not None else DATA_DIR if root is None else base / DATA_DIR.name
+    tag = round_tag(r)
     return {
+        "design_space": folder / "design_space.dat",      # the campaign's design vector: names, bounds, the set-up
+        "samples_dir": base / "samples" / tag,            # sample_<case>.txt per design (Initial_sampling.py)
         "control_points": folder / f"{tag}_control_points.txt",
         "control_points_con": folder / f"{tag}_control_points_con_points.txt",
         "predictions": folder / f"{tag}_predictions.txt",
@@ -94,7 +94,7 @@ def infill_paths(round_num=None, data_dir=None):
         "poly_fit": folder / f"poly_fit_eq_{tag}.txt",
         "training_data": training_path(tag, folder),
         "plot_dir": folder / f"intersection_plots_{tag}",
-        "geometry_dir": ROOT / "geometry" / tag,
+        "geometry_dir": base / "geometry" / tag,
         "cad_accepted": folder / f"{tag}_cad_accepted.txt",
         "cad_rejected": folder / f"{tag}_cad_rejected.txt",
         "cad_plot": folder / f"{tag}_cad_samples.png",

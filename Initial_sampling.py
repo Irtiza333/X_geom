@@ -1,435 +1,245 @@
-# initial sampling for surrogate model.
-# The script supports two input paths:
-# 1) read existing control points from file
-# 2) generate N new blade designs using optimized Latin hypercube sampling
-# What changes (pitch, chord, both, or nothing: the original blade's CAD only) comes from the blade's component
-# file BLADE_PARAMS: its '# vary' lines, else its free var lines (see below).
+"""
+Initial_sampling.py
+
+The entry point of an optimization campaign on an XGeom set-up (3 Dec 2026; it replaces the MSc pitch-and-chord
+script of this name, which also built the CAD). It reads the design space from a set-up file, the component file
+the design tool saves (Save set-up): every free variable with its bounds, dependent bounds and relations
+(xgeom_space.py). It draws the first designs by Latin hypercube sampling and writes each as a sample file, the
+values of the free variables, which xgeom_headless.py builds the CAD from. It builds no CAD itself.
+
+    python Initial_sampling.py my_blade.txt                  round 0: N_SAMPLES designs of the set-up
+    python Initial_sampling.py my_blade.txt --samples 50 --seed 7
+    python Initial_sampling.py --round 3                     round 3: the sample files of the designs the infill
+                                                             code proposed (infill3_control_points.txt)
+    python xgeom_headless.py --round 0                       then the CAD of a round's samples
+
+Written, in the campaign folder (--root; default this file's folder) under pipeline_config's names, the Prop_hull
+workflow's (round 0 is 'initial', round r 'infill<r>'; case number = 100 r + row):
+    Training_3d/design_space.dat            the design vector, an entry per line: name, low, high, the set-up's
+                                            own value, and 'value' or 'fraction' (a variable with a dependent
+                                            bound is in the vector as the fraction of the way between its bounds,
+                                            0 to 1); its first line names the set-up. What the infill code needs
+    Training_3d/<tag>_control_points.txt    the round's designs, a design vector per row under the names (the
+                                            table the infill code reads and, from round 1, writes)
+    samples/<tag>/sample_<case>.txt         a sample file per design (xgeom_files.py, '# XGeom sample'): the
+                                            set-up's path, the case and the free variables' values
+
+Round 0: a Latin hypercube of N_SAMPLES points over the bounds (scipy.stats.qmc; LHS_OPTIMIZATION, LHS_SEED). A
+point whose design cannot be built (xgeom_space.Space.problems: a relation that does not hold, dependent bounds
+that cross, a design its component refuses, such as blades that touch) is no sample: when any point fails, a
+hypercube OVERSAMPLE times larger is drawn and the N_SAMPLES most spread-out buildable points are kept (as the
+Prop_hull optimizer's round 0). The vectors are rounded to FIGURES figures, so the table, the sample files and the
+CAD hold the same numbers.
+A later round: the infill code's table is read and its sample files written; a row that cannot be built is
+reported and still written (the CAD step rejects it).
+Nothing is overwritten: a round keeps its table and its sample files, and only the missing ones are written, so
+the script can be run again. The set-up must stay as it is during a campaign: design_space.dat is checked against it.
+"""
+
+from __future__ import annotations
 
 import argparse
-import subprocess
+import os
+import re
 import sys
-import tempfile
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
-from scipy.stats import qmc
 
-import para_control_bez_updated as bezier_constraints
-import para
-from blade_vary import read_free, read_vary
-from pipeline_config import INFILL_ROUND, case_id, infill_paths, initial_sampling_paths
-from pipeline_io import append_design_row, clear_file, load_table, save_table, split_case_ids
-from X_CAD_new import X_CAD_from_design
-from x_blade_new import X_blade
+import xgeom_space as XS
+from pipeline_config import case_id, infill_paths, round_tag
+from pipeline_io import load_table, split_case_ids
 
+# ============================== Settings ==============================
 
-# python Initial_sampling.py --round r   -> CAD for round r's proposed designs (infill mode)
-parser = argparse.ArgumentParser(description="CAD for proposed designs.")
-parser.add_argument("--round", type=int, default=None, help="run infill mode for this round")
-ROUND = parser.parse_known_args()[0].round
-
-ROOT = Path(__file__).resolve().parent
-PATHS = initial_sampling_paths()
-INFILL_PATHS = infill_paths(ROUND)
-
-# Input mode:
-# - "existing": read design/control points from EXISTING_CONTROL_POINTS_PATH
-# - "lhs": generate N_GENERATED_BLADES control points with optimized Latin hypercube
-# - "infill": generate CAD for the current infill round's control points
-# - "test": short LHS smoke test of the DRDC CAD path (x_blade_new / X_CAD_new)
-INPUT_MODE = "test"
-if ROUND is not None:
-    INPUT_MODE = "infill"
-
-# In "test" mode, case ids start at CASE_ID_START. In "infill" mode they follow
-# pipeline_config.case_id (100 * round + row), so rounds never overwrite each other.
-CASE_ID_START = 1
-
-EXISTING_CONTROL_POINTS_PATH = PATHS["existing_input"]
-GENERATED_CONTROL_POINTS_PATH = PATHS["generated"]
-INFILL_CONTROL_POINTS_PATH = INFILL_PATHS["control_points"]
-
-# Per-case CAD timeout (seconds). pythonOCC hangs on some degenerate geometries
-# and cannot be interrupted in-process, so each X_CAD runs in a subprocess that
-# is killed if it exceeds this budget. Set to None to disable the guard.
-CAD_TIMEOUT_S = 2000
-
-if INPUT_MODE == "infill":
-    CONTROL_OUTPUT_PATH = INFILL_PATHS["cad_accepted"]
-    REJECTED_CONTROL_POINTS_PATH = INFILL_PATHS["cad_rejected"]
-    PLOT_OUTPUT_PATH = INFILL_PATHS["cad_plot"]
-    GEOMETRY_DIR = INFILL_PATHS["geometry_dir"]
-    CASE_ID_OFFSET = case_id(INFILL_ROUND if ROUND is None else ROUND, 0)   # 100 * round
-    # Keep prior outputs so a killed/partial batch can be resumed (cases whose
-    # IGES already exists are skipped below).
-    RESET_OUTPUT_FILES_DEFAULT = False
-elif INPUT_MODE == "test":
-    CONTROL_OUTPUT_PATH = ROOT / "New_training" / "test_control_points.txt"
-    REJECTED_CONTROL_POINTS_PATH = ROOT / "New_training" / "test_rejected_control_points.txt"
-    PLOT_OUTPUT_PATH = ROOT / "New_training" / "test_pitch_chord_curves.png"
-    GEOMETRY_DIR = ROOT / "geometry" / "test_drdc"
-    GENERATED_CONTROL_POINTS_PATH = ROOT / "New_training" / "test_generated_control_points.txt"
-    CASE_ID_OFFSET = CASE_ID_START
-    RESET_OUTPUT_FILES_DEFAULT = True
-else:
-    CONTROL_OUTPUT_PATH = PATHS["accepted"]
-    REJECTED_CONTROL_POINTS_PATH = PATHS["rejected"]
-    PLOT_OUTPUT_PATH = PATHS["plot"]
-    GEOMETRY_DIR = PATHS["geometry_dir"]
-    CASE_ID_OFFSET = 0
-    RESET_OUTPUT_FILES_DEFAULT = False
-
-# When False, skip chord_sum / pitch_diff coupled limits only (no reject or project).
-# Variable bounds and blade-clearance rejection always apply.
-USE_BEZIER_VIOLATION_FILTER = False
-BEZIER_CONSTRAINT_MODE = "reject"
-BEZIER_CHORD_SUM_MAX_NORM = 1.49
-BEZIER_PITCH_DIFF_MAX_NORM = 0.73
-WRITE_CASE_ID_TO_OUTPUT_FILES = True
-CONTROL_POINT_FORMAT = "%.6f"
-
-N_GENERATED_BLADES = 1
-LHS_SEED = 62955
+N_SAMPLES = 50                 # round-0 designs (--samples); at most 100: a case number is 100 r + row
+LHS_SEED = 20261203
 LHS_OPTIMIZATION = "random-cd"
-WRITE_GENERATED_CONTROL_POINTS = True
-RESET_OUTPUT_FILES = RESET_OUTPUT_FILES_DEFAULT
-
-# Keep in sync with gp_infill_from_training_data.py (expanded after infill5 edge-saturation).
-pitch_bounds = np.array([
-    [0.60, 1.25],  # p1y
-    [0.00, 1.00],  # y4 factor
-    [0.35, 0.75],  # p4x
-    [0.05, 0.50],  # d1
-    [0.05, 0.50],  # d2
-    [0.40, 0.85],  # p7y
-])
-
-chord_bounds = np.array([
-    [0.15, 0.30],  # p1y
-    [0.45, 0.85],  # p4x
-    [0.05, 0.50],  # d1
-    [0.25, 0.70],  # y4
-    [0.05, 0.30],  # w56
-])
-
-from x_blade_new import R_VALUES as _R_VALUES
-# Plot range starts at the first design station, so the curves never show
-# the clamped extrapolation below it as if it were design.
-R_FINE = np.linspace(float(_R_VALUES[0]), 0.998, 100)
-
-# What changes comes from the blade's component file, the file the XGeom tools read: its '# vary <name> Y|N
-# [low high]' lines (blade_vary.read_vary), else its var lines (blade_vary.read_free: pitch or chord Y when one of
-# its variables is free, as the tool's Save set-up writes them). pitch and chord Y or N give para_control (both 7,
-# chord only 2, pitch only 3; neither 0: no sampling, only the original blade's CAD, case ORIGINAL_CASE_ID in
-# ORIGINAL_GEOMETRY_DIR). A range on a vary line ('# vary pitch Y 0.6 1.3') bounds their values: pitch p1y and p7y
-# and the cap of P4's pitch (max_pitch, else 1.4); chord p1y and y4. The positions, fractions and weights keep the
-# bounds above (a var line's bounds do too). Only the flagged parameters' variables are sampled and written
-# (pitch's 6, then chord's 5). The blade is x_blade_new's (the MSc polynomials, which msc_blade.txt tabulates);
-# other parameters flagged Y are not varied here. A file with no vary or var line: both, with the bounds above.
-BLADE_PARAMS = ROOT / "msc_blade.txt"
-ORIGINAL_CASE_ID = 0
-ORIGINAL_GEOMETRY_DIR = ROOT / "geometry" / "original"
-PITCH_VALUE_ROWS = (0, 5)        # pitch_bounds rows that are P/D values: p1y, p7y
-CHORD_VALUE_ROWS = (0, 3)        # chord_bounds rows that are c/D values: p1y, y4
+OVERSAMPLE = 20                # when points fail: a hypercube this many times larger, the most spread-out kept
+FIGURES = 10                   # figures of a design vector's entries (the tables, the sample files, the CAD)
 
 
-def sampling_setup(params_path=BLADE_PARAMS):
-    """What the component file asks for (its vary lines, else its free var lines): a dict with para_control, the
-    pitch and chord bounds (their value rows set by the vary lines' ranges), max_pitch, which parameters are
-    sampled, and notes to print."""
-    p_bounds, c_bounds = pitch_bounds.copy(), chord_bounds.copy()
-    out = {"pitch_bounds": p_bounds, "chord_bounds": c_bounds, "max_pitch": bezier_constraints.MAX_PITCH}
-    vary = {}
-    if Path(params_path).is_file():
-        vary = read_vary(params_path) or read_free(params_path)
-    if not vary:
-        out.update(para_control=7, pitch=True, chord=True,
-                   notes=[f"{Path(params_path).name}: " + ("no vary or var line" if Path(params_path).is_file() else
-                                                          "not found") + "; pitch and chord both vary (para_control 7)"])
-        return out
-    pitch, chord = vary["pitch"], vary["chord"]
-    out.update(para_control=bezier_constraints.para_control_flag(pitch.on, chord.on), pitch=pitch.on,
-               chord=chord.on, notes=[])
-    if pitch.on and pitch.lo is not None:
-        p_bounds[list(PITCH_VALUE_ROWS)] = (pitch.lo, pitch.hi)
-        out["max_pitch"] = pitch.hi
-    if chord.on and chord.lo is not None:
-        c_bounds[list(CHORD_VALUE_ROWS)] = (chord.lo, chord.hi)
-    on = [n for n in ("pitch", "chord") if vary[n].on]
-    out["notes"].append(f"{Path(params_path).name}: " + (" and ".join(on) + (" vary" if len(on) > 1 else " varies")
-                                                          if on else "nothing varies")
-                        + f" (para_control {out['para_control']})"
-                        + ("" if on else ": only the original blade's CAD"))
-    others = [n for n, v in vary.items() if v.on and n not in ("pitch", "chord")]
-    if others:
-        out["notes"].append(f"flagged Y but not varied here (pitch and chord only): {', '.join(others)}")
-    return out
+# ============================== The round's files ==============================
+
+def rounded(x):
+    """Design vectors to FIGURES figures (what the table's text holds)."""
+    return np.array([[float(f"{v:.{FIGURES}g}") for v in row] for row in np.atleast_2d(x)], dtype=float)
 
 
-def load_or_generate_control_points(bounds, d_total):
-    if INPUT_MODE == "existing":
-        X_data = load_table(EXISTING_CONTROL_POINTS_PATH)
-        case_ids, X_phys = split_case_ids(X_data, d_total)
-        print(f"Loaded {X_phys.shape[0]} designs from {EXISTING_CONTROL_POINTS_PATH.name}")
-        if X_data.shape[1] == d_total + 1:
-            print("Using leading case_id column from the input control-point file")
-        else:
-            print("No case_id column found; falling back to row index for output naming")
-        return case_ids, X_phys
-
-    if INPUT_MODE == "infill":
-        X_data = load_table(INFILL_CONTROL_POINTS_PATH)
-        case_ids, X_phys = split_case_ids(X_data, d_total)
-        case_ids = case_ids.astype(int) + CASE_ID_OFFSET
-        print(
-            f"Loaded {X_phys.shape[0]} infill designs from "
-            f"{INFILL_CONTROL_POINTS_PATH.name}; case ids {int(case_ids.min())}.."
-            f"{int(case_ids.max())}"
-        )
-        return case_ids, X_phys
-
-    if INPUT_MODE in ("lhs", "test"):
-        sampler = qmc.LatinHypercube(
-            d=d_total,
-            seed=LHS_SEED,
-            optimization=LHS_OPTIMIZATION,
-        )
-        unit_samples = sampler.random(N_GENERATED_BLADES)
-        X_phys = qmc.scale(unit_samples, bounds[:, 0], bounds[:, 1])
-
-        if WRITE_GENERATED_CONTROL_POINTS:
-            save_table(GENERATED_CONTROL_POINTS_PATH, X_phys, fmt=CONTROL_POINT_FORMAT)
-            print(f"Wrote generated control points to {GENERATED_CONTROL_POINTS_PATH.name}")
-
-        case_ids = CASE_ID_OFFSET + np.arange(X_phys.shape[0], dtype=int)
-        mode_label = "test LHS" if INPUT_MODE == "test" else "optimized Latin hypercube"
-        print(
-            f"Generated {X_phys.shape[0]} designs using {mode_label} "
-            f"({LHS_OPTIMIZATION}, seed={LHS_SEED}); "
-            f"case ids {int(case_ids.min())}..{int(case_ids.max())}"
-        )
-        return case_ids, X_phys
-
-    raise ValueError("INPUT_MODE must be 'existing', 'lhs', 'infill', or 'test'")
+def table_text(names, x):
+    return " ".join(names) + "\n" + "".join(" ".join(f"{v:.{FIGURES}g}" for v in row) + "\n" for row in x)
 
 
-def initialize_output_files():
-    if not RESET_OUTPUT_FILES:
-        return
-    CONTROL_OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REJECTED_CONTROL_POINTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    clear_file(CONTROL_OUTPUT_PATH)
-    clear_file(REJECTED_CONTROL_POINTS_PATH)
-
-
-def generate_cad(pitch_con, chord_con, case_id, geometry_dir, para_control=7, max_pitch=1.4):
-    """Generate one DRDC blade CAD, guarded by a subprocess timeout if configured.
-    para_control and max_pitch go to X_blade (0: the original blade).
-
-    Returns True on success, False on timeout/failure so the caller can reject
-    the case and continue with the rest of the batch.
-    """
-    pitch_con = np.asarray(pitch_con, dtype=float).ravel()
-    chord_con = np.asarray(chord_con, dtype=float).ravel()
-    if not CAD_TIMEOUT_S:
-        X_CAD_from_design(pitch_con, chord_con, case_id, output_dir=geometry_dir, hub=True, hub_height=None, n_blades=5,
-                          para_control=para_control, max_pitch=max_pitch)
-        return True
-
-    tmp_design = Path(tempfile.gettempdir()) / f"cad_design_{case_id}.npy"
-    np.save(tmp_design, np.concatenate([pitch_con, chord_con]))
+def read_designs(path, space):
+    """(rows, design vectors) of a round's table: a design per row (after an optional line of names), an optional
+    leading column of row numbers."""
     try:
-        subprocess.run(
-            [sys.executable, str(ROOT / "cad_worker.py"),
-             str(int(case_id)), str(geometry_dir), str(tmp_design), str(int(para_control)), repr(float(max_pitch))],
-            check=True,
-            timeout=CAD_TIMEOUT_S,
-        )
-        return True
-    except subprocess.TimeoutExpired:
-        print(f"[TIMEOUT] X_CAD exceeded {CAD_TIMEOUT_S}s for case {case_id}; skipping")
-        return False
-    except subprocess.CalledProcessError as exc:
-        print(f"[WARN] X_CAD worker failed for case {case_id}: rc={exc.returncode}")
-        return False
-    finally:
-        try:
-            tmp_design.unlink()
-        except FileNotFoundError:
-            pass
+        rows, x = split_case_ids(load_table(path), len(space))
+    except ValueError as exc:
+        raise SystemExit(f"{path}: {exc} (the set-up has {len(space)} free variables)") from None
+    return [int(r) for r in rows], x
 
 
-def append_control_points_row(path, values, case_id=None):
-    append_design_row(
-        path,
-        values,
-        case_id=case_id,
-        fmt=CONTROL_POINT_FORMAT,
-        write_case_id=WRITE_CASE_ID_TO_OUTPUT_FILES,
-    )
-
-
-def build_original():
-    """Nothing flagged Y: the original blade's CAD only (para_control 0)."""
-    ORIGINAL_GEOMETRY_DIR.mkdir(parents=True, exist_ok=True)
-    para.GEOMETRY_OUTPUT_DIR = ORIGINAL_GEOMETRY_DIR
-    print(f"The original blade: case {ORIGINAL_CASE_ID} in {ORIGINAL_GEOMETRY_DIR}")
-    ok = generate_cad(np.zeros(pitch_bounds.shape[0]), np.zeros(chord_bounds.shape[0]), ORIGINAL_CASE_ID,
-                      ORIGINAL_GEOMETRY_DIR, para_control=0)
-    print("CAD written" if ok else "CAD failed")
-
-
-def main():
-    setup = sampling_setup(BLADE_PARAMS)
-    for note in setup["notes"]:
-        print(note)
-    para_control, max_pitch = setup["para_control"], setup["max_pitch"]
-    if para_control == 0:
-        build_original()
+def check_space(space, path, say=print):
+    """Write design_space.dat, or check that the one there is this set-up's (the campaign's design space must
+    not change under its tables)."""
+    path = Path(path)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", newline="\n") as fh:
+            fh.write(space.table_text(path.parent))
+        say(f"written {path}")
         return
-    d_pitch = pitch_bounds.shape[0]
-    d_chord = chord_bounds.shape[0]
-    blocks = ([setup["pitch_bounds"]] if setup["pitch"] else []) + ([setup["chord_bounds"]] if setup["chord"] else [])
-    bounds = np.vstack(blocks)                      # the sampled variables: pitch's, then chord's
-    d_total = bounds.shape[0]
+    names, bounds, _, fractions = XS.read_table(path)
+    same = (names == space.names and set(fractions) == set(space.fractions)
+            and np.allclose(bounds, space.bounds, rtol=1e-9, atol=1e-12))
+    if not same:
+        raise SystemExit(f"{path} is not the design space of {space.setup}: the campaign's set-up has changed (its "
+                         f"free variables or their bounds). Use the set-up the campaign started with, or start a "
+                         f"new campaign in another folder (--root)")
 
-    initialize_output_files()
 
-    geometry_dir = GEOMETRY_DIR
-    geometry_dir.mkdir(parents=True, exist_ok=True)
-    para.GEOMETRY_OUTPUT_DIR = geometry_dir
-    print(f"Geometry output directory: {geometry_dir}")
+def setup_of(path):
+    """The set-up a design_space.dat names in its first line."""
+    with open(path) as fh:
+        found = re.match(r"# XGeom design space: \d+ variables of (.+) \(kind \w+\)\s*$", fh.readline())
+    if not found:
+        raise SystemExit(f"{path}: its first line does not name the set-up")
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), found.group(1)))
 
-    bezier_constraints.APPLY_COUPLED_CONSTRAINTS = USE_BEZIER_VIOLATION_FILTER
-    if USE_BEZIER_VIOLATION_FILTER:
-        bezier_constraints.CHORD_SUM_MAX_NORM = BEZIER_CHORD_SUM_MAX_NORM
-        bezier_constraints.PITCH_DIFF_MAX_NORM = BEZIER_PITCH_DIFF_MAX_NORM
-        print(
-            "Using Bezier coupled-constraint thresholds: "
-            f"b1={bezier_constraints.CHORD_SUM_MAX_NORM:.2f}, "
-            f"b2={bezier_constraints.PITCH_DIFF_MAX_NORM:.2f}"
-        )
-        print(f"Bezier coupled-constraint filter enabled ({BEZIER_CONSTRAINT_MODE})")
+
+def write_samples(space, rows, x, r, folder):
+    """The sample files of a round's designs (the missing ones); returns how many were written."""
+    tag, written = round_tag(r), 0
+    for row, xi in zip(rows, x):
+        case = case_id(r, row)
+        path = Path(folder) / f"sample_{case}.txt"
+        if path.exists():
+            continue
+        space.write_sample(path, xi, case, [f"round {r} ({tag}), row {row} of {tag}_control_points.txt"])
+        written += 1
+    return written
+
+
+# ============================== Round 0: the Latin hypercube ==============================
+
+def spread_out(u, n):
+    """Indices of n points of u spread over the space: the one nearest the centre, then n - 1 times the one
+    farthest from those already taken (the Prop_hull optimizer's)."""
+    chosen = [int(np.argmin(np.sum((u - 0.5) ** 2, axis=1)))]
+    nearest = np.sum((u - u[chosen[0]]) ** 2, axis=1)
+    while len(chosen) < n:
+        j = int(np.argmax(nearest))
+        chosen.append(j)
+        nearest = np.minimum(nearest, np.sum((u - u[j]) ** 2, axis=1))
+    return np.array(chosen)
+
+
+def to_vectors(space, u):
+    """Unit coordinates -> design vectors, rounded to FIGURES figures inside the bounds."""
+    lo, hi = space.bounds[:, 0], space.bounds[:, 1]
+    return np.clip(rounded(lo + np.clip(u, 0.0, 1.0) * (hi - lo)), lo, hi)
+
+
+def buildable(space, x):
+    """(the rows of x that can be built, {reason: count} of the others)."""
+    keep, why = [], {}
+    for i, xi in enumerate(x):
+        problems = space.problems(xi)
+        if problems:
+            key = re.sub(r"[-+]?\d+\.?\d*(?:e[-+]?\d+)?", "#", problems[0])[:70]      # the kind of problem
+            why[key] = why.get(key, 0) + 1
+        else:
+            keep.append(i)
+    return np.array(keep, dtype=int), why
+
+
+def latin_hypercube(space, n, seed=LHS_SEED, oversample=OVERSAMPLE, optimization=LHS_OPTIMIZATION, say=print):
+    """n buildable design vectors of the space: a Latin hypercube of n points, or, when some of them cannot be
+    built, the n most spread out of the buildable points of one oversample times larger."""
+    from scipy.stats import qmc
+    d = len(space)
+    u = qmc.LatinHypercube(d=d, optimization=optimization, seed=seed).random(n)
+    x = to_vectors(space, u)
+    keep, why = buildable(space, x)
+    if len(keep) == n:
+        say(f"Latin hypercube ({optimization}, seed {seed}): {n} designs, all buildable")
+        return x
+    say(f"Latin hypercube ({optimization}, seed {seed}): {n - len(keep)} of {n} designs cannot be built ("
+        + "; ".join(f"{k}: {v}" for k, v in why.items()) + f"); drawing {oversample * n} to pick {n} from")
+    u = qmc.LatinHypercube(d=d, optimization=optimization, seed=seed + 1).random(oversample * n)
+    x = to_vectors(space, u)
+    keep, why = buildable(space, x)
+    if len(keep) < n:
+        raise SystemExit(f"only {len(keep)} of {oversample * n} Latin-hypercube designs can be built ("
+                         + "; ".join(f"{k}: {v}" for k, v in why.items()) + "): narrow the bounds in the set-up, "
+                         "or raise OVERSAMPLE")
+    lo, hi = space.bounds[:, 0], space.bounds[:, 1]
+    unit = (x[keep] - lo) / (hi - lo)
+    say(f"{len(keep)} of {oversample * n} can be built ({100.0 * len(keep) / (oversample * n):.0f} %); the {n} most "
+        f"spread out kept")
+    return x[keep][spread_out(unit, n)]
+
+
+# ============================== Main ==============================
+
+def run(setup=None, round_num=0, root=None, samples=N_SAMPLES, seed=LHS_SEED, say=print):
+    """One round's designs as sample files (see the module docstring); returns (the Space, the design vectors,
+    the round's paths)."""
+    r = int(round_num)
+    paths = infill_paths(r, root=root)
+    if setup is None:
+        if not paths["design_space"].exists():
+            raise SystemExit(f"which set-up? Give the set-up file (round 0 writes {paths['design_space']}, which "
+                             f"later rounds take it from)")
+        setup = setup_of(paths["design_space"])
+    try:
+        space = XS.Space(setup)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from None
+    say(f"{os.path.basename(space.setup)} (kind {space.kind}): {len(space)} free variables"
+        + (f", {len(space.fractions)} of them as fractions between dependent bounds" if space.fractions else ""))
+    check_space(space, paths["design_space"], say)
+    table = paths["control_points"]
+    if table.exists():
+        rows, x = read_designs(table, space)
+        say(f"{table.name}: {len(x)} designs" + (" (kept as it is: delete it to draw round 0 again)" if r == 0 else ""))
+    elif r == 0:
+        x = latin_hypercube(space, int(samples), int(seed), say=say)
+        rows = list(range(len(x)))
+        table.parent.mkdir(parents=True, exist_ok=True)
+        with open(table, "x", newline="\n") as fh:                       # never overwrite
+            fh.write(table_text(space.names, x))
+        say(f"written {table}")
     else:
-        print(
-            "Coupled Bezier limits disabled; "
-            "variable bounds and blade-clearance rejection still apply"
-        )
+        raise SystemExit(f"{table} is not there: round {r}'s designs come from the infill code")
+    if r > 0:                                                            # the infill code's rows: say what fails
+        for row, xi in zip(rows, x):
+            problems = space.problems(xi)
+            if problems:
+                say(f"  row {row} (case {case_id(r, row)}) cannot be built: {problems[0]}")
+    n = write_samples(space, rows, x, r, paths["samples_dir"])
+    say(f"{n} sample files written in {paths['samples_dir']} ({len(x) - n} were there); cases "
+        f"{case_id(r, rows[0])} to {case_id(r, rows[-1])}. Next: python xgeom_headless.py --round {r}")
+    return space, x, paths
 
-    case_ids, X_phys = load_or_generate_control_points(bounds, d_total)
-    # Resumable: cases already in the accepted file are skipped. A CAD file alone is
-    # not enough (it may be incomplete if a run was interrupted), so such cases are redone.
-    done_ids = set()
-    if CONTROL_OUTPUT_PATH.exists() and CONTROL_OUTPUT_PATH.stat().st_size > 0:
-        done_ids = {int(c) for c in split_case_ids(load_table(CONTROL_OUTPUT_PATH), d_total)[0]}
-    n_samples = X_phys.shape[0]
-    d_p = d_pitch if setup["pitch"] else 0               # an unflagged parameter: zeros, not used (para_control)
-    pitch_phys = X_phys[:, :d_pitch] if setup["pitch"] else np.zeros((n_samples, d_pitch))
-    chord_phys = X_phys[:, d_p:d_p + d_chord] if setup["chord"] else np.zeros((n_samples, d_chord))
 
-    colors = plt.cm.tab20(np.linspace(0, 1, n_samples))
-    fig, (ax_pitch, ax_chord) = plt.subplots(1, 2, figsize=(12, 5))
-    ax_pitch.set_title("Pitch (all samples)")
-    ax_chord.set_title("Chord (all samples)")
-    ax_pitch.set_xlabel("radius (R)")
-    ax_pitch.set_ylabel("pitch")
-    ax_chord.set_xlabel("radius (R)")
-    ax_chord.set_ylabel("chord")
-    ax_pitch.grid(True)
-    ax_chord.grid(True)
-
-    accepted_count = 0
-    rejected_count = 0
-
-    for i in range(n_samples):
-        case_id = int(case_ids[i])
-        pitch_con = pitch_phys[i, :]
-        chord_con = chord_phys[i, :]
-        blade_count = case_id
-        raw_input_values = np.asarray(X_phys[i, :], dtype=float).ravel()       # the sampled variables
-
-        if case_id in done_ids:
-            print(f"Case {case_id} already has CAD; skipping")
-            accepted_count += 1
-            continue
-
-        (
-            points,
-            min_dis,
-            constraint_violation,
-            _chord_con_points,
-            _pitch_con_points,
-            Pitch,
-            ChordLength,
-            bezier_info,
-        ) = X_blade(
-            pitch_con,
-            chord_con,
-            blade_count,
-            return_bezier_info=True,
-            bezier_constraint_mode=BEZIER_CONSTRAINT_MODE,
-            apply_coupled_constraints=USE_BEZIER_VIOLATION_FILTER,
-            para_control=para_control,
-            max_pitch=max_pitch,
-        )
-
-        if USE_BEZIER_VIOLATION_FILTER and bezier_info["rejected"]:
-            reasons = ", ".join(bezier_info["reasons"]) or "unknown coupled-constraint violation"
-            print(f"Bezier rejection for case {case_id}: {reasons}")
-            append_control_points_row(REJECTED_CONTROL_POINTS_PATH, raw_input_values, case_id=case_id)
-            rejected_count += 1
-            continue
-
-        if constraint_violation == 1:
-            print(f"Blade clearance violation for case {case_id}")
-            print(min_dis)
-            append_control_points_row(REJECTED_CONTROL_POINTS_PATH, raw_input_values, case_id=case_id)
-            rejected_count += 1
-            continue
-
-        if USE_BEZIER_VIOLATION_FILTER and bezier_info["violated"]:
-            reasons = ", ".join(bezier_info["reasons"])
-            print(f"Projected case {case_id} to satisfy Bezier constraints: {reasons}")
-
-        print(f"Case {case_id} accepted for CAD and data export")
-
-        try:
-            cad_ok = generate_cad(pitch_con, chord_con, blade_count, geometry_dir, para_control, max_pitch)
-        except Exception as e:
-            print(f"[WARN] X_CAD failed for case {case_id}: {e}")
-            cad_ok = False
-        if not cad_ok:
-            append_control_points_row(REJECTED_CONTROL_POINTS_PATH, raw_input_values, case_id=case_id)
-            rejected_count += 1
-            continue
-
-        # Save the raw design variables, optionally prefixed by case_id.
-        append_control_points_row(CONTROL_OUTPUT_PATH, raw_input_values, case_id=case_id)
-
-        c = colors[i % len(colors)]
-        ax_pitch.plot(R_FINE, Pitch(R_FINE), color=c, linewidth=1.3, label=f"c{case_id}")
-        ax_chord.plot(R_FINE, ChordLength(R_FINE), color=c, linewidth=1.3, label=f"c{case_id}")
-        accepted_count += 1
-
-    handles1, labels1 = ax_pitch.get_legend_handles_labels()
-    if len(labels1) <= 15:
-        ax_pitch.legend(ncol=2, fontsize=8)
-
-    handles2, labels2 = ax_chord.get_legend_handles_labels()
-    if len(labels2) <= 15:
-        ax_chord.legend(ncol=2, fontsize=8)
-
-    plt.tight_layout()
-    plt.savefig(PLOT_OUTPUT_PATH, dpi=200, bbox_inches="tight")
-    plt.close(fig)
-
-    print(f"Accepted {accepted_count} of {n_samples} samples")
-    print(f"Rejected {rejected_count} of {n_samples} samples")
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="The designs of an optimization round as sample files, from an XGeom "
+                                             "set-up file; round 0 by Latin hypercube sampling.")
+    ap.add_argument("setup", nargs="?", help="the set-up file (a component file saved by the design tool); a later "
+                                             "round takes it from design_space.dat")
+    ap.add_argument("--round", type=int, default=0, dest="round_num",
+                    help="0 (default): draw the first designs; r: the sample files of round r's table")
+    ap.add_argument("--samples", type=int, default=N_SAMPLES, help=f"round-0 designs (default {N_SAMPLES})")
+    ap.add_argument("--seed", type=int, default=LHS_SEED, help=f"the Latin hypercube's seed (default {LHS_SEED})")
+    ap.add_argument("--root", default=None, help="the campaign folder (default: this file's folder)")
+    args = ap.parse_args(argv)
+    if not 1 <= args.samples <= 100:
+        ap.error("--samples: 1 to 100 (pipeline_config.case_id: at most 100 designs a round)")
+    run(args.setup, args.round_num, args.root, args.samples, args.seed)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
-
-
-      
+    sys.exit(main())

@@ -26,8 +26,8 @@ Vehicle tab. Each component is an adapter class that the window drives through t
 | `xgeom_hull.py` | The hull: a hull file as variables, views, the CAD build | X_geom, web | hull, wing, contract |
 | `xgeom_wing.py` | The wing and the fin (and the planar rudder's own model), and the blended wing body (`BwbAdapter`, the Hull slot's other body: mirrored views, the whole or half CAD): a wing file as variables, views, the CAD build | X_geom, web | wing, contract |
 | `xgeom_vehicle.py` | The Vehicle tab: the propeller, rudders, fins and wings placed on the hull (positions as x/L), `assemble()` | X_geom, web | hull, wing, files, contract |
-| `xgeom_files.py` | The component and assembly files: read and write, every kind (kind `rudder_h`, the rudder modified below H: a curve line's join at H or its two laws); an old `.dat` parameter file or a JSON set-up is refused, named as one | both, web | files, wing, contract, modify, tool, relations |
-| `xgeom_relations.py` | Independent and dependent variables: the grammar of a relation (`> 0.5*v4`) and of a dependent bound (low or high an expression, `0.9*v0`), a variable's limits and its place between its bounds, the dependent ones following the others; `min( )` and `max( )`; laws between curves (`parse_law`, `sequence`: bounding laws); `SpaceRelations` (every design space: relations, dependent bounds as the design vector's fractions, violations, project) and `AdapterRelations` (every adapter: relation, set_relation, bounds, bound_text, set_independent, limits); numpy only | both, web | relations, files, contract |
+| `xgeom_files.py` | The component and assembly files: read and write, every kind (kind `rudder_h`, the rudder modified below H: a curve line's join at H or its two laws); an old `.dat` parameter file or a JSON set-up is refused, named as one; a kind's file format (`FORMATS`, the `# format` line: blade 2 since 3 Dec 2026, an older file converted when read); the sample file of the optimization workflow (`# XGeom sample`: `read_sample`, `write_sample`) | both, web | files, wing, contract, modify, tool, relations, workflow |
+| `xgeom_relations.py` | Independent and dependent variables: the grammar of a relation (`> 0.5*v4`) and of a dependent bound (low or high an expression, `0.9*v0`), a variable's limits and its place between its bounds, the dependent ones following the others; `min( )` and `max( )`; laws between curves (`parse_law`, `sequence`: bounding laws); `SpaceRelations` (every design space: relations, dependent bounds as the design vector's fractions, violations, project; `vector_given`: the vector of a sample's values) and `AdapterRelations` (every adapter: relation, set_relation, bounds, bound_text, set_independent, limits); numpy only | both, web | relations, files, contract |
 | `xgeom_from_cad.py` | From CAD: a set-up (a component file) from a STEP or IGES file (extraction and fits per component); a planar rudder's file as the original modified below H | both | tool, wing, hull, blade |
 | `vehicle_cad.py` | The vehicle as one CAD solid (Vehicle CAD): each component's CAD placed and fused; blade solids, booleans (through cad_kernel) | X_geom | hull, wing, blade, kernel |
 
@@ -44,7 +44,7 @@ Vehicle tab. Each component is an adapter class that the window drives through t
 | `blade_modify.py` | The propeller blade's design space: the distributions as Bezier curves over r/R, the blade surface, its CAD | X_geom, web | blade, files, contract |
 | `blade_control.py` | A blade from a component file, built with the MSc blade code | X_geom, web | through blade_modify |
 | `blade_sections.py` | Blades whose section shape changes along the span (one section table per radius) | X_geom, web | blade |
-| `blade_vary.py` | What changes in a blade file: its vary lines (and their ranges), or its free var lines (`read_free`); standard library only, for `Initial_sampling.py` | X_geom | blade |
+| `blade_vary.py` | The names a blade file's vary lines take (the distributions, the radii and heights) and `Vary`, a line's content; `xgeom_files.py` reads the lines | X_geom | blade |
 | `prop_hub.py` | The propeller's hub: the DRDC cylinder, or a cone with a rounded nose (its CAD through cad_kernel); the propeller's solids and their IGES face by face (each face its own trimmed B-spline surface, as the DRDC IGES) | X_geom, web | blade, kernel |
 | `hull_modify.py` | Hulls with elliptical sections from a few CST curves: fit, design space, sections, CAD (through cad_kernel) | X_geom, web | hull_modify, hull, files, wing, contract, kernel |
 | `suboff.py` | The DARPA SUBOFF bare hull from its equations (the public example) | X_geom | hull_modify, hull_eq |
@@ -59,7 +59,6 @@ Vehicle tab. Each component is an adapter class that the window drives through t
 | `temp_rudder_cad.py` | A stopgap: the CAD of a file of modified sections with the original above them, as two lofts joined at H (the modified part, the unmodified part); sections of any number of points put onto the original's layout | both | tool |
 | `X_CAD_new.py` | The MSc blade's CAD by the DRDC five-surface method (supersedes `X_CAD.py`); OpenCascade through cad_kernel, so either binding | X_geom | tip_new, blade, kernel |
 | `X_CAD.py` | The original loft-and-cap blade CAD, kept | X_geom | none |
-| `cad_worker.py` | One CAD case in a subprocess, so a pythonocc hang stops only that case | X_geom | none |
 | `iges_writer_new.py` | A minimal IGES 5.3 writer for B-spline surfaces | X_geom | none |
 
 The DRDC blade pipeline (DRDC TM 2013-177 and -178), which the blade builds on:
@@ -107,8 +106,10 @@ The Bezier replica of a rudder section, used to fit the original rudder's sectio
 
 | Module | What it does | Where | Tests |
 | --- | --- | --- | --- |
-| `Initial_sampling.py` | Round-0 designs for the surrogate (Latin hypercube over what `msc_blade.txt` frees: its vary lines, else its free var lines) and their CAD | X_geom | blade |
-| `pipeline_config.py`, `pipeline_io.py` | The pipeline's paths and table helpers | X_geom | none |
+| `xgeom_space.py` | A set-up file (a component file of any kind) as a design space for the optimization workflow: the free variables as the design vector with its bounds, `problems(x)` (bounds, relations, a design its component cannot build), a design's values for a sample file and back, the design written as a set-up of its own, `design_space.dat` | X_geom | workflow |
+| `Initial_sampling.py` | The entry point of a campaign (3 Dec 2026; the MSc pitch-and-chord script of this name is gone): reads the set-up file's design space, draws round 0 by Latin hypercube sampling (points that cannot be built replaced), writes the round's table, `design_space.dat` and a sample file per design; `--round r`: the sample files of the infill code's table. No CAD | X_geom | workflow |
+| `xgeom_headless.py` | XGeom without the window: the CAD of sample files or set-up files as the component's CAD button builds it (the adapters), each in a process of its own with a timeout, several at a time; `--round r`: a campaign round's samples into `geometry/<tag>/` with the accepted and rejected lists | X_geom | workflow |
+| `pipeline_config.py`, `pipeline_io.py` | The pipeline's paths (a round's table, samples, geometry and lists; `root`: the campaign folder) and table helpers | X_geom | workflow |
 | `plot_fig1_parameter_space.py`, `plot_fig2_tip_closure.py`, `plot_fig3_five_surfaces.py` | The DRDC pipeline's explainer figures | X_geom | none |
 
 ## BB2 (`bb2/`)
@@ -137,7 +138,8 @@ suites without OCC; the cloud runs them with cadquery-ocp under Xvfb).
 | tool | `_xgeom_tool_test.py` (`--gui`) | xcad_loft, the rudder adapter, temp_rudder_cad, the window; bounding laws and the original kept inside in the adapter and the window, rudder_laws_setup, the Rudder slot's two options | both |
 | wing | `_xgeom_wing_test.py` (`--gui`) | wing_modify, xgeom_wing, the planar rudder and its conversion, fins and wings on the vehicle, the blended wing body (and the Hull slot's Body box) | X_geom |
 | hull | `_xgeom_hull_test.py` (`--gui`) | xgeom_hull, the vehicle, the Vehicle CAD | X_geom |
-| blade | `_xgeom_blade_test.py` (`--gui`) | blade_modify and its files, extraction, sections, hub, Initial_sampling | X_geom |
+| blade | `_xgeom_blade_test.py` (`--gui`) | blade_modify and its files, extraction, sections, hub | X_geom |
+| workflow | `_xgeom_workflow_test.py` (`--cad`: also a blade sample's CAD) | the optimization workflow: the sample file, xgeom_space, Initial_sampling, xgeom_headless (fins' CAD when OCC is here) | X_geom |
 | files | `_xgeom_files_test.py` (`--gui`) | the component and assembly files | X_geom |
 | contract | `_xgeom_web_contract_test.py` | what the web app relies on (Eddie's; run before handing a change over) | X_geom |
 | relations | `_xgeom_relations_test.py` (`--gui`) | xgeom_relations: the grammar, limits and following; relations and dependent bounds in every design space (the MSc optimisation's y4_frac), in the component files (the rudder's set-up among them), in the adapters and the window's rows; `min( )`, `max( )` and laws between curves | both (the Rudder folder: the module and the rudder) |

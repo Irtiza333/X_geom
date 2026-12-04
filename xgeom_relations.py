@@ -768,6 +768,34 @@ class SpaceRelations:
         """The design vector of a design (vector_of its values)."""
         return self.vector_of(self.values(design))
 
+    def vector_given(self, given):
+        """The design vector of {variable: value} for the vector's variables alone (names), each by its value,
+        one with a dependent bound too (not its fraction): what a sample file holds (xgeom_files.read_sample).
+        The held variables are the space's; in the order of their dependence a held one with a dependent bound
+        is placed, one defined with '=' worked out, and a given one with a dependent bound becomes the fraction
+        of the way between its bounds there (0 where the two meet). full_vector of the result gives the values
+        back. ValueError when the names are not the vector's."""
+        missing = [n for n in self.names if n not in given]
+        extra = sorted(set(given) - set(self.names))
+        if missing or extra:
+            raise ValueError("the values are not those of the design vector's variables"
+                             + (f"; missing: {', '.join(missing)}" if missing else "")
+                             + (f"; not free here: {', '.join(extra)}" if extra else ""))
+        vals = {n: self.fixed.get(n, np.nan) for n in self.all_names}
+        vals.update({n: float(given[n]) for n in self.names})
+        at = {}
+        if self.dependent_bounds or (self.relations and self._defined):
+            for n in self._order:
+                if n in self._defined:
+                    vals[n] = self.relations[n][0].value(vals)
+                elif n in self.dependent_bounds:
+                    lo, hi = bounds_at(n, vals, self._numbers, self.dependent_bounds)
+                    if n in self._held:
+                        vals[n] = lo + self._held[n] * (hi - lo)
+                    else:
+                        at[n] = (vals[n] - lo) / (hi - lo) if hi != lo else 0.0
+        return np.array([at.get(n, vals[n]) for n in self.names], dtype=float)
+
     def vector_record(self, vals):
         """The design vector as plain data (the set-up JSONs' "vector"): names, values, bounds, and the names
         that are fractions when any is."""

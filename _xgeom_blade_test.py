@@ -4,8 +4,7 @@ _xgeom_blade_test.py
 Self-check for the propeller blade in XGeom: the component file (a table file)
 and its fitted curves of 1 and 2 segments (blade_modify.py), its vary lines (Y/N per parameter,
 blade_vary.py, blade_control.py, and para_control in the MSc pipeline:
-para_control_bez_updated, x_blade_new, Initial_sampling.py with the CAD left
-out), the blade radius, hub radius and hub height, the geometry through the MSc
+para_control_bez_updated, x_blade_new), the blade radius, hub radius and hub height, the geometry through the MSc
 code (para.py, blade_surface_new.py), the design tool's blade adapter
 (xgeom_blade.py) and, with --gui, the window; with --cad the DRDC CAD (IGES and
 STEP, pythonocc-core, about two minutes).
@@ -17,25 +16,22 @@ STEP, pythonocc-core, about two minutes).
                                                 another section table than airfoil_data_fixed.csv
 
 The geometry and adapter checks need the section table and are skipped without
-it; the Initial_sampling.py checks need pythonocc-core (it imports X_CAD_new).
+it. (The optimization workflow, Initial_sampling.py and xgeom_headless.py: _xgeom_workflow_test.py.)
 """
 
-import contextlib
-import importlib.util
-import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
 
 import numpy as np
 
 import blade_modify as BM
 import blade_vary as BV
 import rudder_modify as RM
+import xgeom_files as XF
 
 _FAILED = []
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -144,16 +140,8 @@ def test_vary(tmp):
                          ["pitch Y low high"])]
     check("refused: an unknown name, a second line for one, a flag not Y or N, low not below high, one bound, "
           "not numbers", out, [1] * 6, 0)
-    alone = os.path.join(tmp, "alone")                  # blade_vary.py by itself, as in a pipeline folder
-    os.makedirs(alone, exist_ok=True)
-    with open(os.path.join(HERE, "blade_vary.py")) as src, open(os.path.join(alone, "blade_vary.py"), "w") as dst:
-        dst.write(src.read())
-    run = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import blade_vary "
-                          "as V; v = V.read_vary(sys.argv[2]); print(' '.join(n for n in V.VARY_NAMES if v[n].on))",
-                          alone, p.path], capture_output=True, text=True)
-    check("blade_vary.py alone (standard library only) reads them; blade_modify's names are its own",
-          [run.stdout.strip() == "pitch chord radius", BM.VARY_NAMES is BV.VARY_NAMES,
-           BM.VARY_NAMES == BM.CURVES + BM.GLOBAL_SLOTS + BM.HUB_SLOTS], [1, 1, 1], 0)
+    check("blade_modify's names are blade_vary.py's",
+          [BM.VARY_NAMES is BV.VARY_NAMES, BM.VARY_NAMES == BM.CURVES + BM.GLOBAL_SLOTS + BM.HUB_SLOTS], [1, 1], 0)
     design, _ = BM.fit_design(p, segments={"chord": 1, "thickness": 1})
     kept = [c for c in BM.CURVES if c not in ("pitch", "chord")]
     rr = np.linspace(design.r0, design.r1, 2001)
@@ -194,17 +182,16 @@ def test_vary(tmp):
                                                             ).max() for c in kept], [1, 0, 0, 0, 0], 1e-12)
     repo = BM.read_params(os.path.join(HERE, "msc_blade.txt"))
     m = BM.msc_params()
-    free = BV.read_free(os.path.join(HERE, "msc_blade.txt"))
     ld = BM.load_component(vary_file(tmp, "free_src.txt", ["pitch Y", "radius Y"]))
     setup = BM.write_component(os.path.join(tmp, "free_setup.txt"), ld.params, ld.design, ld.space)
-    sv = BV.read_free(setup)
-    check("msc_blade.txt: no vary line, its var lines with nothing of pitch or chord free (read_free); its table "
-          "the MSc polynomials' (8 decimals, written on another machine); a saved set-up's free var lines: pitch "
-          "and the radius Y, the others N",
-          [repo.vary is None, free["pitch"].on or free["chord"].on, max(np.abs(repo.values[c] - m.values[c]).max()
-                                                                       for c in BM.CURVES),
-           [n for n in BV.VARY_NAMES if sv[n].on] == ["pitch", "radius"], BV.read_free(msc_file(tmp)) == {}],
-          [1, 0, 0, 1, 1], 2e-8)
+    sv = BM.load_component(setup).space
+    check("msc_blade.txt: no vary line, nothing free (its curves the table); its table the MSc polynomials' (8 "
+          "decimals, written on another machine; the rake the generator rake, format 2); a saved set-up's free "
+          "var lines: pitch's and the radius Y, the others N",
+          [repo.vary is None, len(BM.load_component(os.path.join(HERE, "msc_blade.txt")).space.names),
+           max(np.abs(repo.values[c] - m.values[c]).max() for c in BM.CURVES),
+           sorted({n.split(".")[0] for n in sv.names}) == ["pitch", "radius"],
+           XF.read_component(os.path.join(HERE, "msc_blade.txt")).format], [1, 0, 0, 1, 2], 2e-8)
 
 
 def test_msc_flags():
@@ -235,75 +222,6 @@ def test_msc_flags():
           0.0, 0)
 
 
-def test_sampling(tmp):
-    print("\nInitial_sampling.py and the vary lines (the CAD left out)")
-    if importlib.util.find_spec("OCC") is None or not os.path.exists(os.path.join(HERE, "airfoil_data_fixed.csv")):
-        print("       skipped: no pythonocc-core (Initial_sampling imports X_CAD_new) or no airfoil_data_fixed.csv")
-        return
-    import Initial_sampling as IS
-    import para as PARA
-    files = {"both": vary_file(tmp, "s7.txt", ["pitch Y", "chord Y"]), "none": vary_file(tmp, "s0.txt", ALL_N),
-             "pitch": vary_file(tmp, "s3.txt", ["pitch Y 0.9 1.5"]),
-             "chord": vary_file(tmp, "s2.txt", ["chord Y 0.2 0.6", "skew Y"])}
-    s = {k: IS.sampling_setup(v) for k, v in files.items()}
-    s["table"], s["missing"] = IS.sampling_setup(msc_file(tmp)), IS.sampling_setup(os.path.join(tmp, "nofile.txt"))
-    ld = BM.load_component(vary_file(tmp, "s_src.txt", ["chord Y"]))           # a set-up: chord's variables free
-    setup = BM.write_component(os.path.join(tmp, "s_setup.txt"), ld.params, ld.design, ld.space)
-    s["setup"], s["msc"] = IS.sampling_setup(setup), IS.sampling_setup(os.path.join(HERE, "msc_blade.txt"))
-    dev = lambda k: np.abs(s[k]["pitch_bounds"] - IS.pitch_bounds).max() + np.abs(s[k]["chord_bounds"]
-                                                                                 - IS.chord_bounds).max()
-    check("sampling_setup: pitch and chord Y 7 (the code's bounds); every line N 0; pitch only 3 (its range on "
-          "p1y, p7y, max_pitch); chord only 2 (its range on p1y, y4; skew noted); no vary or var line or no file 7; "
-          "a set-up with chord's variables free 2 (the code's bounds); msc_blade.txt (nothing of pitch or chord "
-          "free) 0",
-          [s["both"]["para_control"], dev("both"), s["none"]["para_control"], "nothing varies" in s["none"]["notes"][0],
-           s["pitch"]["para_control"], *s["pitch"]["pitch_bounds"][[0, 5]].ravel(), s["pitch"]["max_pitch"],
-           s["chord"]["para_control"], *s["chord"]["chord_bounds"][[0, 3]].ravel(), "skew" in s["chord"]["notes"][-1],
-           s["table"]["para_control"], dev("table"), s["missing"]["para_control"], s["setup"]["para_control"],
-           dev("setup"), s["msc"]["para_control"]],
-          [7, 0, 0, 1, 3, 0.9, 1.5, 0.9, 1.5, 1.5, 2, 0.2, 0.6, 0.2, 0.6, 1, 7, 0, 7, 2, 0, 0], 0)
-    calls = []
-
-    def no_cad(pitch_con, chord_con, case_id, geometry_dir, para_control=7, max_pitch=1.4):
-        calls.append((np.asarray(pitch_con, float), np.asarray(chord_con, float), int(case_id), int(para_control),
-                      float(max_pitch), Path(geometry_dir).name))
-        return True
-
-    keep = {k: getattr(IS, k) for k in ("generate_cad", "BLADE_PARAMS", "INPUT_MODE", "N_GENERATED_BLADES",
-                                        "RESET_OUTPUT_FILES", "CONTROL_OUTPUT_PATH", "REJECTED_CONTROL_POINTS_PATH",
-                                        "PLOT_OUTPUT_PATH", "GENERATED_CONTROL_POINTS_PATH", "GEOMETRY_DIR",
-                                        "ORIGINAL_GEOMETRY_DIR")}
-    keep_dir, got = PARA.GEOMETRY_OUTPUT_DIR, {}
-    try:
-        IS.generate_cad, IS.INPUT_MODE, IS.N_GENERATED_BLADES, IS.RESET_OUTPUT_FILES = no_cad, "test", 3, True
-        for k in ("both", "pitch", "chord", "none"):
-            d = Path(tmp) / f"sampling_{k}"
-            IS.BLADE_PARAMS = Path(files[k])
-            IS.CONTROL_OUTPUT_PATH, IS.REJECTED_CONTROL_POINTS_PATH = d / "accepted.txt", d / "rejected.txt"
-            IS.PLOT_OUTPUT_PATH, IS.GENERATED_CONTROL_POINTS_PATH = d / "curves.png", d / "generated.txt"
-            IS.GEOMETRY_DIR, IS.ORIGINAL_GEOMETRY_DIR = d / "geometry", d / "original"
-            n = len(calls)
-            with contextlib.redirect_stdout(io.StringIO()):
-                IS.main()
-            gen = d / "generated.txt"
-            got[k] = (calls[n:], np.loadtxt(gen, ndmin=2) if gen.exists() else None)
-    finally:
-        for k, v in keep.items():
-            setattr(IS, k, v)
-        PARA.GEOMETRY_OUTPUT_DIR = keep_dir
-    flags = {k: sorted({c[3] for c in got[k][0]}) for k in got}
-    gp, gc = got["pitch"][1], got["chord"][1]
-    check("main() (the CAD left out): both 11 sampled variables, para_control 7; pitch only 6 (p1y, p7y in "
-          "0.9 .. 1.5), 3, max_pitch 1.5, chord zeros; chord only 5, 2, pitch zeros; nothing: no sampling, the "
-          "original (case 0, para_control 0) only",
-          [got["both"][1].shape[1], flags["both"] == [7], gp.shape[1], gp[:, [0, 5]].min() >= 0.9,
-           gp[:, [0, 5]].max() <= 1.5, flags["pitch"] == [3], all(c[4] == 1.5 and not c[1].any() for c in got["pitch"][0]),
-           gc.shape[1], flags["chord"] == [2], all(not c[0].any() for c in got["chord"][0]), got["none"][1] is None,
-           [(c[2], c[3], c[5]) for c in got["none"][0]] == [(0, 0, "original")],
-           min(len(got[k][0]) for k in ("both", "pitch", "chord")) > 0],
-          [11, 1, 6, 1, 1, 1, 1, 5, 1, 1, 1, 1, 1], 0)
-
-
 def test_curves(tmp):
     print("\nthe curves")
     u = np.array([0.0, 0.3, 0.55, 0.8, 1.0])
@@ -329,15 +247,17 @@ def test_curves(tmp):
            (d3.at("pitch", r4) - d3.at("pitch", r4 - h)) / h, (d3.at("pitch", r4 + h) - d3.at("pitch", r4)) / h,
            d3.at("pitch", 0.2) - 1.2, d3.at("pitch", 1.0) - 0.7], 0.0, 1e-6)
     p = BM.read_params(msc_file(tmp))
-    for segs, tol in ((ONE, 0.01), (None, 0.08)):
+    for segs, tol, rake_tol in ((ONE, 0.01, 5e-4), (None, 0.08, 2e-3)):
         design, _ = BM.fit_design(p, segments=segs)
         rep = BM.fit_report(p, design)
         form = "1 segment, 6 control points" if segs else "2 segments"
         for c in BM.CURVES:
             print(f"       {c:9s} {form}: largest difference from the file {rep[c][0]:.2e} {BM.UNITS[c]} "
                   f"({100 * rep[c][1]:.2f} % of its range)")
-        check(f"fit_design on the MSc file, {form}: each curve within {100 * tol:.0f} % of its range",
-              [rep[c][1] for c in BM.CURVES], 0.0, tol)
+        # the generator rake of the MSc blade is next to none (its range 0.014 D): judged by the difference itself
+        check(f"fit_design on the MSc file, {form}: each curve within {100 * tol:.0f} % of its range (the rake, "
+              f"the generator rake since 3 Dec 2026, within {rake_tol:g} D)",
+              [rep[c][1] / tol for c in BM.CURVES if c != "rake"] + [rep["rake"][0] / rake_tol], 0.0, 1.0)
     d1, _ = BM.fit_design(p, segments=ONE)
     rs = d1.r0 + rf * (d1.r1 - d1.r0)
     ref = d1.prop("chord")(rs)
@@ -873,10 +793,10 @@ def test_adapter_vary(tmp, table):
             ad.set_free(n, False)
     saved = ad.save_file(os.path.join(tmp, "vary_saved.txt"))
     ad2 = XBL.BladeAdapter(params=saved)
-    on = BV.read_free(saved)
+    on = sorted({n.split(".")[0] for n in BM.load_component(saved).space.names})
     check("Save set-up as the design stands (chord's variables held; pitch's free in 0.6 .. 1.6, the radius "
-          "free): loaded again the same, and read_free (Initial_sampling) sees pitch and the radius",
-          [[n for n in BV.VARY_NAMES if on[n].on] == ["pitch", "radius"], ad2.bounds("pitch.v4") == (0.6, 1.6),
+          "free): loaded again the same, and its design space (load_component) has pitch's and the radius",
+          [on == ["pitch", "radius"], ad2.bounds("pitch.v4") == (0.6, 1.6),
            ad2.segments("chord"), ad2.n_free() == ad.n_free(), ad2.n_free()[0], ad2.is_free("radius")],
           [1, 1, 2, 1, 9, 1], 0)
 
@@ -1104,18 +1024,29 @@ def test_cad(tmp, table):
     rr = res["table"][1:-1, 0]                              # the cuts' rows
     got = {c: res["table"][1:-1, i + 1] for i, c in enumerate(BM.CURVES)}
     want = design.values(rr)
+    # the design in the extraction's datum: the root row at skew 0 (the blade turned about its axis by the
+    # root's skew s0, the same blade: skew - s0 and, the generator rake being measured along the pitch helix,
+    # rake/D + s0 (P/D) / 360) and the first cut's reference point on the generator line (rake 0 there)
+    s0 = float(design.values(np.array([res["table"][0, 0]]))["skew"][0])
+    want["skew"] = want["skew"] - s0
+    want["rake"] = want["rake"] + s0 * want["pitch"] / 360.0
+    want["rake"] = want["rake"] - want["rake"][0]
     inner = rr < 0.9                                        # below the tip taper and closure
-    err = {c: float(np.abs(got[c] - want[c])[inner].max() / max(np.ptp(want[c]), 1e-9)) for c in BM.CURVES}
+    err = {c: float(np.abs(got[c] - want[c])[inner].max() / max(np.ptp(want[c]), 1e-9))
+           for c in BM.CURVES if c != "rake"}
+    rake_err = float(np.abs(got["rake"] - want["rake"])[inner].max())      # over D (its range is small)
     print(f"       extracted in {time.time() - t0:.0f} s: {res['blades']} blades, R {res['R_mm']:.1f} mm; the "
           f"curves within " + ", ".join(f"{c} {100 * e:.2f} %" for c, e in err.items()) + " of their ranges below "
-          f"r/R 0.9; the rebuilt blade within {res['deviation'][0, :, 0].max():.3f} mm of the cuts")
+          f"r/R 0.9, the rake within {rake_err:.1e} D ({rake_err * 2.0 * res['R_mm']:.2f} mm); the rebuilt blade "
+          f"within {res['deviation'][0, :, 0].max():.3f} mm of the cuts")
     check("blade_extraction on the DRDC CAD: its one blade found, the hub sector and caps left out, the axis "
           "turned round (X_CAD's x runs downstream), R and the root as the design's; pitch, chord, thickness, "
-          "camber, skew and rake within 1.5 % of their ranges below r/R 0.9 (the distributions para.py built it "
-          "from); the rebuilt blade within 1 mm of the cuts (the blunt TE's cap)",
+          "camber and skew within 1.5 % of their ranges below r/R 0.9 and the rake within 5e-4 D (the "
+          "distributions para.py built it from, in the extraction's datum: the root row at skew 0, the first cut "
+          "on the generator line); the rebuilt blade within 1 mm of the cuts (the blunt TE's cap)",
           [res["blades"], res["R_mm"] / 700.0, res["table"][0, 0] / design.r0, res["flipped"], res["mirrored"],
-           max(err.values()) < 0.015, res["deviation"][0, :, 0].max() < 1.0,
-           os.path.exists(res["paths"]["component"])], [1, 1, 1, 1, 0, 1, 1, 1], 2e-3)
+           max(err.values()) < 0.015, rake_err < 5e-4, res["deviation"][0, :, 0].max() < 1.0,
+           os.path.exists(res["paths"]["component"])], [1, 1, 1, 1, 0, 1, 1, 1, 1], 2e-3)
 
     # a cylinder off-centre (hub_extends fore or aft): the DRDC hub sector and the solid from its ends
     def x_range(shape):                                    # from the vertices (a box is loose on trimmed faces)
@@ -1175,7 +1106,6 @@ def main():
         test_file(tmp)
         test_vary(tmp)
         test_msc_flags()
-        test_sampling(tmp)
         test_curves(tmp)
         test_space(tmp)
         test_forms(tmp)

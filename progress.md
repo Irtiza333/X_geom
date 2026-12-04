@@ -1196,6 +1196,90 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   the web app: additive (an assembly file without props reads as before, the propeller on; the vehicle set-up
   JSON's placement gains props). Tests: hull 67 with the window (the placement and the tab), wing 80, files
   60, contract 273, tool 84; the Rudder folder tool 83.
+- **Breaking**: the blade's rake/D is the generator rake, and blade files have a format number (3 Dec 2026; the
+  user: bring Prop_hull's rake fix of 26 Oct into X_geom before the optimization workflow). para.py and
+  blade_surface_new.py place a section at x = -(i_G + r theta_s tan(phi)), Carlton Eq. 3.17 (the two files are
+  now Prop_hull's, byte for byte). Until now the skew-induced rake, r theta_s tan(phi) = theta_s (P/D) D / (2
+  pi), had the other sign: a file's rake/D held i_G / D plus twice that rake over D, and a change of pitch or
+  skew moved the sections the wrong way along the axis. A column with a new meaning, so done as
+  docs/keeping-interfaces-stable.md plans a break: blade files are format 2 (`# format 2` after the first line;
+  xgeom_files.FORMATS, Component.format; the other kinds stay at 1 and write no line, their files the same
+  bytes). read_component converts a format 1 blade file as it reads it (xgeom_files._upgrade): rake/D less
+  skew_deg (P/D) / 180 at every row; a rake curve with var lines becomes the table (the product of the skew
+  and the pitch is no Bezier of its form) and its var lines go, a vary line's range for the rake too; a note
+  says so; a file whose other variables depend on the rake's is refused, and so is a format newer than this
+  XGeom knows ("made by a newer XGeom (format 3) ..."). So every blade file from before opens as the same
+  blade, and saves as format 2. Checked on the surface the CAD is made from (61 x 80 points): msc_blade.txt
+  within 3e-5 mm (D 1.4 m); BB2's table file within 0.02 mm and its set-up of Bezier curves within 0.13 mm
+  above the root (D 5 m; up to 1.6 mm at the bottom of the root extension inside the hub, where each curve is
+  carried on linearly). The MSc blade's CAD before and after (`_cad_compare.py`): the DRDC sector, the whole
+  propeller and the solid sector the same volume within 1e-8, the cone hub's sector within 2e-6. What moves:
+  para.py's root section (its skew is set to 0 there) by twice the root's skew-induced rake in the XCAD
+  points file (2.7 mm on the MSc blade; the CAD does not use it); a curve fitted to a file's rake column
+  (fit_design, From CAD), since the column is another one. Also: x_blade_new.BASE_RAKE (and the old
+  x_blade.py's) the generator rake of the same blade; blade_extraction.py's rake (x0 - x - r skew tan(phi)) and
+  bb2/bb2_sections.py's. The generator rake depends on where the skew is measured from (a datum turned by s0
+  changes rake/D by s0 (P/D) / 360), and the extraction puts the root row at skew 0 and the first cut on the
+  generator line: its self-check now compares in that datum and judges the rake by its absolute error, the
+  rake's range being a tenth of what it was (the MSc blade's DRDC CAD comes back within 2.8e-4 D, 0.39 mm; 0.32
+  mm before the fix; skew within 0.29 % of its range). msc_blade.txt re-saved: the format line, its rake column
+  BASE_RAKE's (-0.0019 D at the root, 0.0116 D at the tip, where it was 0.143), the rest the same bytes. For the
+  web app: xgeom_files.py, para.py, blade_surface_new.py, x_blade_new.py, blade_extraction.py and msc_blade.txt
+  change together; a stored blade of format 1 converts on reading; an older X_geom refuses a format 2 file
+  ("'format' is not a key of a blade file"). `reference/` is to be made again (`python _cad_reference.py`):
+  against the committed one the propeller's volume moves by 1.0e-8 of itself, its area by 2.2e-9 and its
+  centroid by 5e-6 mm, the vehicle's volume by 6e-12; the fin, the wing, the hull and the rudder are the same to
+  1e-14 (cloud, with the two database airfoils the samples name). The user's BB2 set-ups need nothing: they
+  convert when opened. Tests: files 62 (a format 1 file converted, written as 2, not converted twice; a newer
+  format, a rake tied to other variables refused), blade 89 with the window and the CAD, hull 67, tool 84, wing
+  80, relations 137, contract 273.
+- The optimization workflow: Initial_sampling.py reads the set-up file, XGeom headless builds the CAD (3 Dec
+  2026; the user: the set-up file from the tool specifies everything about the design space; it is fed to
+  Initial_sampling.py, which draws the Latin hypercube samples, the optimization parameters set there; a
+  headless XGeom whose only job is the CAD that Initial_sampling.py or the infill code asks for; the steps
+  modular, a clean .txt file per sample between them; the Prop_hull campaign the model). His choices: the
+  sample file holds the values only, and the new script replaces the MSc Initial_sampling.py.
+  - The sample file (xgeom_files.py: `# XGeom sample`, `# setup <file>` relative to it, `# case <n>`, notes,
+    then `<variable> <value>` for every free variable; read_sample, write_sample, is_sample, Sample).
+  - `xgeom_space.py`, new: a set-up file of any kind as a design space (Space: names, bounds, x0, fractions
+    for the variables with a dependent bound; problems(x): an entry outside its bounds, a relation that does
+    not hold, dependent bounds that cross, the kind's design_problems, the rudder-h model's keep_inside;
+    values(x) and vector(values), on the new xgeom_relations.SpaceRelations.vector_given; write_sample;
+    write_setup, the design as a set-up of its own; table_text and read_table, design_space.dat).
+  - `Initial_sampling.py`, new under the old name: round 0 a Latin hypercube over the set-up's bounds
+    (N_SAMPLES 50, LHS_SEED, OVERSAMPLE at its top; --samples, --seed), a point that cannot be built replaced
+    (a hypercube 20 times larger, the most spread-out buildable points kept, as Prop_hull's optimizer);
+    `--round r`: the sample files of the infill code's table. It writes Training_3d/design_space.dat,
+    Training_3d/<tag>_control_points.txt and samples/<tag>/sample_<case>.txt (pipeline_config.infill_paths: new
+    keys samples_dir and design_space, new argument root, the campaign folder, also the scripts' --root),
+    overwrites nothing, and refuses a set-up that is not the one design_space.dat was written from. No CAD.
+  - `xgeom_headless.py`, new: sample files or set-up files in, the CAD out as the component's CAD button
+    builds it (the adapters' build_task; no Tk, no plots), each design in a process of its own with a timeout
+    (2000 s), --workers at a time; per design <case>.txt (the design as a set-up, which the tool opens),
+    <case>.step, <case>.iges (a blade's own; the others with --iges) and <case>_cad.json; a sample that cannot
+    be built, or a solid that is not valid, gets no CAD and the reason. `--round r`: a round's samples into
+    geometry/<tag>/ (sample_blade<case>.iges, the name Prop_hull's mesh script takes) with
+    <tag>_cad_accepted.txt and <tag>_cad_rejected.txt (the case and its design vector), accepted cases skipped
+    on a second run.
+  Tried on a set-up like the user's test one (BB2's propeller set-up, a format 1 file: pitch 1 segment of 6
+  points and chord 2 segments free, 18 variables, the cone hub, the 1/6 sector): with the default bounds 13 of
+  the first 20 points cannot be built (the hub does not reach under the whole root), 159 of the 400 drawn then
+  can, the 20 most spread out kept (16 s); xgeom_headless.py --round 0 --workers 2 builds all 20, valid solids,
+  32 to 112 s each (cloud).
+  Gone with the MSc script: cad_worker.py, blade_vary.read_vary and read_free,
+  pipeline_config.initial_sampling_paths and their checks (the pitch-and-chord path stays in Prop_hull). New
+  self-check `_xgeom_workflow_test.py`: 22 checks (the files, every kind's space, the sampling, folders with
+  blanks in their names, fins' CAD through the whole chain, a round with a rejected case; --cad: a blade
+  sample's DRDC CAD). For the web app: additive (xgeom_space.py and xgeom_headless.py are new modules;
+  xgeom_files' sample functions; vector_given); what is gone the app did not use. Not done: the infill code and
+  Prop_hull's mesh, .def and training steps still take their variables from blade_design.py (design_space.dat is
+  made for them); several components in one run (the assembly); limits a set-up file cannot state (Prop_hull's
+  blade mass and inertia within 2 %, its hub-end margin). Tests: workflow 22 (23 with --cad), files 62,
+  relations 137, contract 273; with the window blade 84, tool 84, wing 80, hull 67. On the user's machine (no
+  OCC or Tk): workflow 20, files 43, relations 119, blade 75, tool 38, wing 62, hull 40, contract 273; in the
+  Rudder folder relations 36, rudder_modify 140. His test set-up bb2/outputs/bb2_prop_setup_test.txt (format
+  1, converted when read) there: 18 free variables, its own design buildable; with its bounds 6 of the first
+  20 points cannot be built, 273 of the 400 drawn then can.
 
 ## Next steps
 
@@ -1210,19 +1294,17 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   in the Vehicle tab (the propeller and fins placed on it) later.
 - Review the blade in the tool: default segments, orders and free variables (`blade_control.py`); camber and
   rake fit poorly as 2 segments.
-- Propeller: `Initial_sampling.py` and the pipeline still build the cylinder hub's DRDC files; a conic hub there
-  when a campaign needs it. The BB2 assembly (hull, bb2_prop.txt, stern planes) in the Vehicle tab.
-- Input files, steps 3 to 5: the planar rudder (the wind-tunnel rudder fitted into a component file; the
-  modified-below-H model as `rudder-h`), the assembly file in the Vehicle tab (Load and Save assembly), then
-  `Initial_sampling.py` and the infill reading the assembly (claude/xgeom-file-formats.md).
-- Optimisation: sample a saved set-up (`load_component`, `Initial_sampling.py`), screen
-  designs with the problem checks, couple to CFD. `Initial_sampling.py` varies pitch and chord only (x_blade_new's
-  form); other parameters flagged Y are reported, not sampled.
+- Propeller: the BB2 assembly (hull, bb2_prop.txt, stern planes) in the Vehicle tab. (A campaign's CAD is the
+  set-up's own part since 3 Dec 2026, xgeom_headless.py: the cylinder hub's DRDC files or a conic hub's faces.)
+- Input files, steps 4 and 5: the assembly file in the Vehicle tab (Load and Save assembly), then a campaign on
+  the assembly, several components in one run (claude/xgeom-file-formats.md).
+- Optimisation (the workflow of 3 Dec 2026): the infill code (Prop_hull's gp_infill_from_training_data.py) on
+  design_space.dat and xgeom_space.Space in the place of blade_design.py, writing its proposals as the round's
+  table; the mesh, .def and training steps on the same; the campaign's runner. Limits a set-up cannot state
+  yet (a blade's mass and inertia, its distance from the hub's ends) as settings of the set-up file.
 - Bounding laws on the curve line of a component file (`# curve <name> <form> [<low law> <high law>]`), for the
   blade, the wing and the hull (26 Nov 2026: built for the rudder modified below H, on the curve line of its
   component file).
-- Dependent variables: `Initial_sampling.py` sampling a set-up's own design vector (its fractions and
-  relations) when a campaign needs it (it samples para_control's variables today).
 - Set-ups: the vehicle's is the last one in JSON (`<case>_vehicle_setup.json`, written by Vehicle CAD and not
   loaded back): the assembly file in the Vehicle tab (step 4 of the input files) replaces it. A planar
   component metres across (kind rudder, fin, wing, bwb; a wing 40 times the sample), and a blade written from a

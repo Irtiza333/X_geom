@@ -44,6 +44,12 @@ BASE_MAX_THICKNESS = lambda x: 1*(-9688.7237*x**12 + 59807.8900*x**11 + -164159.
 BASE_SKEW_ANGLE = lambda x: 1*(-719361.0309*x**12 + 5176951.0162*x**11 + -16746858.1600*x**10 + 32161071.3897*x**9 + -40784306.1013*x**8 + 35930276.7571*x**7 + -22515881.4272*x**6 + 10096627.1844*x**5 + -3209956.6167*x**4 + 704272.6595*x**3 + -100947.8092*x**2 + 8462.8187*x + -312.8100)
 
 BASE_RAKE = lambda x: 1*(-334.1390*x**12 + 1599.6222*x**11 + -2939.2891*x**10 + 2255.6140*x**9 + 0.0000*x**8 + -952.8241*x**7 + 0.0000*x**6 + 902.2268*x**5 + -804.8019*x**4 + 345.8731*x**3 + -81.8282*x**2 + 10.2137*x + -0.5245)  # Back calculated to line up with original CAD
+# para.py and blade_surface_new.py place a section at x = -(i_G + r theta_s tan(phi)) (Carlton Eq. 3.17) since
+# 3 Dec 2026; until then they had -i_G + r theta_s tan(phi), the skew-induced rake with the wrong sign, and the
+# polynomial above, back-calculated with it, is i_G / D plus twice the skew-induced rake over D, which is
+# theta_s (P/D) / (2 pi). BASE_RAKE is the generator rake i_G / D: the same blade as before.
+_RAKE_BEFORE = BASE_RAKE
+BASE_RAKE = lambda x: _RAKE_BEFORE(x) - BASE_SKEW_ANGLE(x) * BASE_PITCH(x) / 180.0
 
 # Radial stations. The originals ended at [.., 0.99, 0.999]; every property
 # interpolator therefore CLAMPED for r > 0.999 while the blade surface runs to

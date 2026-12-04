@@ -11,7 +11,8 @@ cylinders about the shaft (x) at the radii RR. Per cut:
   shape            camber and half thickness at the same x/c' (airfoils.shape: the surfaces against sqrt(x/c')) on
                    para.py's 26 stations; f/c and t/c their maxima over c'
   skew, rake       of the reference point 0.5 c' from the LE on the nose-tail line, inverted from para.py's
-                   mapping: skew = theta_ref - theta (deg, theta_ref the root's), rake = x0 - x + r skew tan(phi)
+                   mapping: skew = theta_ref - theta (deg, theta_ref the root's), rake = x0 - x - r skew tan(phi)
+                   (the generator rake; a + until 3 Dec 2026, para.py's sign of the skew-induced rake then)
                    (x0 the generator line, the drawing's distance GEN_L aft of the hub's forward end)
 
 Frames. The STP/IGES frame: mm, x the shaft axis towards the bow, theta = atan2(z, y); the propeller turns towards
@@ -362,7 +363,7 @@ def main():
     r_mm = np.array([s["r"] for s in secs])
     phi = np.array([s["phi"] for s in secs])
     skew = theta_ref - np.array([s["theta"] for s in secs])                                   # rad
-    rake = x0 - np.array([s["x"] for s in secs]) + r_mm * skew * np.tan(phi)                   # mm
+    rake = x0 - np.array([s["x"] for s in secs]) - r_mm * skew * np.tan(phi)   # mm: the generator rake (para.py)
     cols = {"P/D": 2.0 * np.pi * r_mm * np.tan(phi) / D_MM,
             "c/D": np.array([s["c"] for s in secs]) / D_MM / taper(RR),
             "t/c": np.array([s["t_c"] for s in secs]),

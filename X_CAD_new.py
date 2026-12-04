@@ -9,7 +9,7 @@ Two entry points:
   X_CAD_from_design(pitch_con, chord_con, x1)
                                          -> design vector to IGES (wrapper:
                                             X_blade -> build_drdc_grids ->
-                                            X_CAD); drop-in for cad_worker.
+                                            X_CAD), the MSc pipeline's.
 
 Input to X_CAD is the five structured surface grids produced by
 tip_surfaces_new.build_drdc_grids(). Each grid is interpolated by a
