@@ -46,6 +46,37 @@ def read_tables(path):
     return [(r, "\n".join(lines) + "\n") for r, lines in out]
 
 
+_SHAPES = {}                 # the shape splines of a set of tables: the same for every design of a set-up
+
+
+def _shape_splines(tables):
+    """(camber spline, thickness spline, (first, last r/R)) of section tables [(r/R, table text)]: the camber
+    and thickness distributions of each on N_V stations around the section, over |1 - 2 xi| and r/R (cubic
+    across the tables, lower with fewer than four). Kept for the tables last used: a surface is made for every
+    design an optimiser or the design tool tries, and the tables are the set-up's."""
+    tables = list(tables)
+    if len(tables) == 1:                                     # one shape everywhere
+        tables = [(0.0, tables[0][1]), (1.0, tables[0][1])]
+    key = tuple((float(r), text) for r, text in tables)
+    if key not in _SHAPES:
+        rk = np.array([r for r, _ in key], dtype=float)
+        if np.any(np.diff(rk) <= 0.0):
+            raise ValueError("the section tables' r/R must rise from table to table")
+        ky = min(3, len(rk) - 1)
+        v = np.linspace(0.0, 1.0, N_V)                       # 0 at the LE, 1 at the TE: |1 - 2 xi|
+        cam, th = [], []
+        for _, text in key:
+            fam = CanonicalSectionFamily(None, None, airfoil_path=io.StringIO(text))
+            s = fam.s_end * 0.5 * (1.0 - np.cos(np.pi * v))
+            cam.append(fam._camber_dist(s))
+            th.append(fam._thickness_dist(s) * np.cos(np.arctan(fam._camber_slope(s))))
+        if len(_SHAPES) >= 4:                                # a few set-ups at most
+            _SHAPES.clear()
+        _SHAPES[key] = (RectBivariateSpline(v, rk, np.array(cam).T, ky=ky),
+                        RectBivariateSpline(v, rk, np.array(th).T, ky=ky), (float(rk[0]), float(rk[-1])))
+    return _SHAPES[key]
+
+
 class SectionsBladeSurface(BladeSurface):
     """BladeSurface with a section shape per r/R: tables [(r/R, section table text)], the camber and thickness
     distributions of each (CanonicalSectionFamily) on N_V stations around the section, cubic in r/R between the
@@ -54,23 +85,7 @@ class SectionsBladeSurface(BladeSurface):
 
     def __init__(self, tables, *args, **kw):
         super().__init__(*args, **kw)
-        tables = list(tables)
-        if len(tables) == 1:                                 # one shape everywhere
-            tables = [(0.0, tables[0][1]), (1.0, tables[0][1])]
-        rk = np.array([r for r, _ in tables], dtype=float)
-        if np.any(np.diff(rk) <= 0.0):
-            raise ValueError("the section tables' r/R must rise from table to table")
-        ky = min(3, len(rk) - 1)                             # cubic across the tables, lower with fewer than 4
-        v = np.linspace(0.0, 1.0, N_V)                       # 0 at the LE, 1 at the TE: |1 - 2 xi|
-        cam, th = [], []
-        for _, text in tables:
-            fam = CanonicalSectionFamily(None, None, airfoil_path=io.StringIO(text))
-            s = fam.s_end * 0.5 * (1.0 - np.cos(np.pi * v))
-            cam.append(fam._camber_dist(s))
-            th.append(fam._thickness_dist(s) * np.cos(np.arctan(fam._camber_slope(s))))
-        self._cam_vr = RectBivariateSpline(v, rk, np.array(cam).T, ky=ky)
-        self._th_vr = RectBivariateSpline(v, rk, np.array(th).T, ky=ky)
-        self._r_range = (float(rk[0]), float(rk[-1]))
+        self._cam_vr, self._th_vr, self._r_range = _shape_splines(tables)
 
     def _shape(self, xi, r):
         """(s, F_cam, F_th) of CanonicalSectionFamily.basis, at r/R."""

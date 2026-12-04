@@ -52,6 +52,12 @@ still leaves gaps where the hull curves away under it (across its thickness, and
 profile is concave): a copy of the root section is extruded inwards, along the rudder's height, by the largest
 of them plus ROOT_OVERLAP of the root chord (root_gaps), so the rudder meets the hull with no opening. Where the
 profile is convex the root dips a little into the hull between its LE and TE.
+Every root is checked on the hull it is added to (4 Dec 2026, the user: a root section not completely on or
+inside the body must never pass): the inner end of the root extrusion, the whole root section moved in by the
+extrusion's depth, must lie inside the hull at every point (inside_hull). A root that reaches past the hull's
+end, is wider than the hull there, or whose extrusion comes out of the hull again, is a problem (assemble's
+info['problems']: the Vehicle tab says so in red and builds no Vehicle CAD). A propeller whose hub is not
+joined to the hull, or is wider than the hull where it starts, is a warning (info['warnings']).
 With rudder_rake set, the rudder's angle is the user's instead: its TE line (the rudder's TE line, which every
 design keeps) stands at the rake from square to the axis in the half-plane and meets the hull's profile at the
 x set; the rudder slides along that line until its root rests on the hull (the root's closest point on it, the
@@ -91,6 +97,7 @@ COUNTS = {"blade": "props", "rudder": "rudders", "fin": "fins", "wing": "wings"}
 PLACED = ("x_le", "x_te", "rho_le", "rho_te", "pitch", "gap", "depth", "dip", "rake", "x_hull",
           "slope")                                                       # per appendage, from place_rudder
 MAX_RAKE = 60.0                  # a set TE rake lies within +- this (deg)
+HUB_STEP = 0.01                  # a hub's forward end wider than the hull there by more than this: a warning
 
 
 @dataclass
@@ -233,6 +240,18 @@ def surface_height(design, x, w, phi):
     return np.where((r > 0.0) & (rp > 0.0) & (disc >= 0.0), s, np.nan)
 
 
+def inside_hull(design, pts, tol=1e-9):
+    """Which of the points (rows, the hull's frame, m) lie inside the hull or on it: within its length and
+    within its elliptical section there ((y / r')^2 + (z / r)^2 <= 1)."""
+    pts = np.asarray(pts, dtype=float)
+    x = pts[:, 0]
+    r, rp = design.radius("r", x), design.radius("rp", x)
+    on = (x >= 0.0) & (x <= design.length) & (r > 0.0) & (rp > 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = (pts[:, 1] / np.where(on, rp, 1.0)) ** 2 + (pts[:, 2] / np.where(on, r, 1.0)) ** 2
+    return on & (q <= 1.0 + tol)
+
+
 def root_on_hull(design, x_te, chord, phi, n=400):
     """The root chord's ends on the hull, in the half-plane of a rudder at the angle phi (rad): the TE on the
     hull's profile there (surface_distance) at x_te (m), the LE the first point ahead of it along the profile a
@@ -371,7 +390,9 @@ def place_rudder(design, loops, scale, x, phi, root=None, lead=False, rake=None,
 
     info: x_le, x_te, rho_le, rho_te (the root's LE and TE), pitch (deg), gap and depth (m, the root
     extrusion's, along eh or the TE line), dip (m, how far the root lies inside the hull at most, across its
-    thickness), overhang (the fraction of the root with no hull under it), rake (deg, the TE line's from square
+    thickness), overhang (the fraction of the root with no hull under it), off (the fraction of the root
+    extrusion's inner end that is not inside the hull: 0 when the root lies completely on the hull) and off_x
+    (the x of those points, lowest and highest, m; None), rake (deg, the TE line's from square
     to the axis), x_hull (m, where the TE meets the hull), slope (dx/dy of the root extrusion in the rudder's
     frame: 0 down its height, the TE line's with rake), along (the extrusion's direction, up, the hull's frame),
     frame (the root LE a, ec, eh, et)."""
@@ -433,10 +454,13 @@ def place_rudder(design, loops, scale, x, phi, root=None, lead=False, rake=None,
     w = whole @ et
     h = surface_height(design, whole[:, 0, None] + 0.0 * f[None, :], w[:, None] * f[None, :], phi)
     inside = h - (whole @ er)[:, None]
+    off = ~inside_hull(design, whole - depth * along)       # the root extrusion's inner end, not in the hull
     info = {"x_le": x_le, "x_te": x_te, "rho_le": rho_le, "rho_te": rho_te,
             "pitch": float(np.degrees(np.arctan2(rho_le - rho_te, x_te - x_le))), "gap": gap, "depth": depth,
             "dip": max(0.0, float(np.nanmax(inside))) if np.isfinite(inside).any() else 0.0,
             "overhang": float(np.mean(np.isnan(surface_height(design, whole[:, 0], w, phi)))),
+            "off": float(np.mean(off)),
+            "off_x": (float(whole[off, 0].min()), float(whole[off, 0].max())) if off.any() else None,
             "rake": rake, "x_hull": x_hull, "slope": extrude, "along": along, "frame": (a, ec, eh, et)}
     return placed, lines, info
 
@@ -562,9 +586,12 @@ def _ring(d, part, scale, x, n, angle, lead, rake=None):
 
 def _record(info, kind, placed):
     """An appendage's place_rudder infos in the view's info: <kind>_frames, <kind>_<q> lists (PLACED),
-    <kind>_overhang the largest."""
+    <kind>_overhang and <kind>_off the largest, <kind>_off_x where (the lowest and highest x, m; None)."""
     info[f"{kind}_frames"] = [q["frame"] for q in placed]
     info[f"{kind}_overhang"] = max(q["overhang"] for q in placed)
+    info[f"{kind}_off"] = max(q["off"] for q in placed)
+    xs = [v for q in placed if q["off_x"] for v in q["off_x"]]
+    info[f"{kind}_off_x"] = (min(xs), max(xs)) if xs else None
     info.update({f"{kind}_{k}": [q[k] for q in placed] for k in PLACED})
 
 
@@ -622,7 +649,40 @@ def assemble(parts, pl):
         q = np.vstack(segs["rudders"])
         near = q[np.hypot(q[:, 1], q[:, 2]) <= 0.5 * pl.prop_d]
         info["gap"] = front - float(near[:, 0].max()) if len(near) else None
+    info["problems"], info["warnings"] = root_checks(d, info)
     return segs, info
+
+
+def root_checks(design, info):
+    """(problems, warnings) of how the placed components meet the hull (assemble's info; 4 Dec 2026). A problem:
+    an appendage whose root is not completely on the hull (place_rudder's off and overhang: part of its root, or
+    of the root extrusion's inner end, has no hull round it). A warning: a propeller whose hub is not joined to
+    the hull (it starts behind the hull's end, or where the hull has closed on the axis), or whose forward end is
+    wider than the hull there by more than HUB_STEP of its radius (a step round it)."""
+    problems, warnings = [], []
+    for kind in ("rudder", "fin", "wing"):
+        if f"{kind}_frames" not in info:
+            continue
+        part = max(info[f"{kind}_off"], info[f"{kind}_overhang"])
+        if part > 0.0:
+            x = info[f"{kind}_off_x"]
+            problems.append(f"{kind}: its root is not completely on the hull: {max(1, round(100 * part))} % of it "
+                            f"has no hull round it" + (f" (x {x[0]:.3f} to {x[1]:.3f} m)" if x else "")
+                            + "; move it along the hull or make it smaller")
+    if "hub_x" in info:
+        gap, hx, hr = info["hub_gap"], info["hub_x"], info["hub_r"]
+        if gap is None:
+            warnings.append("propeller: its hub starts where the hull has closed on the axis: not joined to the hull")
+        elif gap > 0.0:
+            warnings.append(f"propeller: its hub starts {1000 * gap:.1f} mm behind the hull's end: not joined to "
+                            f"the hull")
+        else:
+            x = np.array([min(hx, design.length)])
+            wide = float(min(design.radius("r", x)[0], design.radius("rp", x)[0]))
+            if hr > wide * (1.0 + HUB_STEP):
+                warnings.append(f"propeller: its hub's forward end (radius {1000 * hr:.1f} mm) is wider than the "
+                                f"hull there ({1000 * wide:.1f} mm): a step of {1000 * (hr - wide):.1f} mm round it")
+    return problems, warnings
 
 
 # --------------------------------------------------------------------------

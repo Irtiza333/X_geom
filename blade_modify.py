@@ -50,7 +50,9 @@ table:
                    the table's first row) then lies in the hub where it is
                    wider and clear of it where it is narrower: the blade is
                    extended below its root into the hub (root_extension) and
-                   the hub trims it in the CAD
+                   the hub trims it in the CAD. A root that does not lie
+                   completely on its hub, cone or cylinder, is a problem
+                   (root_on_hub, 4 Dec 2026: no CAD, no sample)
     hub_extends    (a setting, 26 Nov 2026) which end of the hub moves when the
                    hub height changes: fore (its upstream end, the base plane;
                    the tip stays), aft (the tip; the base plane stays) or both
@@ -182,6 +184,9 @@ PARTS = ("whole", "half", "sector")  # what the CAD writes: the whole propeller,
 ROOT_MARGIN = 0.02                   # a conic hub: the blade runs this fraction of the span below the hub's
                                      # smallest radius under its root (at least ROOT_MARGIN_M)
 ROOT_MARGIN_M = 0.005
+ROOT_FLOOR = 0.05                    # ... and the section it ends on never below this fraction of the root radius
+ROOT_POINTS = 240                    # stations round a section in the root checks (root_on_hub)
+ROOT_SCAN = 96                       # radial steps from the blade's end in the hub to the hub's largest radius
 DEFAULT_SEGMENTS = 2              # each curve 2 segments (para_control_bez_updated) unless set otherwise
 DEFAULT_ORDER = 5                 # 1 segment: 6 control points
 D_BOUNDS = (0.01, 0.99)           # 1 segment: the position fractions d, in the fit and the design space
@@ -1388,63 +1393,223 @@ def clearance(points, blades):
     return float(min(cKDTree(turned).query(points, k=1)[0].min(), cKDTree(points).query(turned, k=1)[0].min()))
 
 
-def root_extent(design, params, points=None, r=None):
-    """(x_lo, x_hi) of the root section along the axis (m, the blade frame), or of the section at r/R r below
-    the root (the distributions continued linearly): the root section's extent (points: blade_points at
-    x_blade_new's stations) scaled about its middle by the chord there over the root's."""
-    pts = blade_points(design, params)[0] if points is None else points
-    x = pts[:53, 0]                                         # the root section
-    a, b = float(x.min()), float(x.max())
-    if r is None or r >= design.r0:
-        return a, b
-    k = float(design.prop("chord")(r) / design.prop("chord")(design.r0))
-    m = 0.5 * (a + b)
-    return m - 0.5 * k * (b - a), m + 0.5 * k * (b - a)
+_TABLES = {}                          # a section tables file's tables, by its path and time (blade_surface)
 
 
-def root_extension(design, params, points=None):
-    """How far (m) the blade runs below its root radius into a conic hub (0 for the cylinder, whose surface
-    carries the root ring): down to ROOT_MARGIN of the span (at least ROOT_MARGIN_M) under the hub's smallest
-    radius along the root section's axial extent, taken at the extended section's own extent."""
-    if not design.hub_cone:
-        return 0.0
-    hub = design.hub
-    margin = max(ROOT_MARGIN * (design.radius - design.hub_radius), ROOT_MARGIN_M)
-    a, b = root_extent(design, params, points)
-    r_ext = design.hub_radius
-    for _ in range(20):                                     # the extended section is wider than the root's
-        r_new = min(design.hub_radius, hub.min_radius(a, b) - margin)
-        a, b = root_extent(design, params, points, r_new / design.radius)
-        done = abs(r_new - r_ext) < 1e-9 * design.radius
-        r_ext = r_new
-        if done:
-            break
-    return float(max(design.hub_radius - r_ext, 0.0))
-
-
-def blade_surface(design, params):
+def blade_surface(design, params, extension=None):
     """blade_surface_new.BladeSurface of the design (the DRDC CAD path), or blade_sections.SectionsBladeSurface
     when the parameters carry section tables (the shape per r/R); with a conic hub the blade runs
-    root_extension below its root into the hub."""
+    root_extension below its root into the hub (extension: that depth, m, when it is known; 0 for the surface
+    alone)."""
     from blade_surface_new import BladeSurface
     kw = dict(d=design.diameter, r_root=design.r0, airfoil_path=params.section_path(),
-              root_extension=root_extension(design, params))
+              root_extension=root_extension(design, params) if extension is None else float(extension))
     tables = params.tables_path()
     if tables:
         from blade_sections import SectionsBladeSurface, read_tables
-        return SectionsBladeSurface(read_tables(tables), *design.props(), **kw)
+        key = (os.path.abspath(tables), os.path.getmtime(tables))
+        if key not in _TABLES:
+            _TABLES.clear()
+            _TABLES[key] = read_tables(tables)
+        return SectionsBladeSurface(_TABLES[key], *design.props(), **kw)
     return BladeSurface(*design.props(), **kw)
+
+
+def section_surface(design, params):
+    """The design's blade surface with no root extension, for its sections at any radius (section_at): below
+    the root the distributions run on linearly, as in the blade a conic hub's root extension builds."""
+    return blade_surface(design, params, extension=0.0)
+
+
+def section_at(surf, r, n=ROOT_POINTS):
+    """The closed section of a blade surface at r/R r: (n, 3), m, the blade frame (para.py's), every point at
+    the radius r R; from the TE round the section back to it (the last point short of the first)."""
+    xi = np.arange(int(n)) / float(n)
+    return surf.b(xi, np.full(int(n), float(surf.eta_of_r(r))))
+
+
+def root_extent(design, params, points=None, r=None, surf=None):
+    """(x_lo, x_hi) of the blade's root section along the axis (m, the blade frame), or of its section at r/R r
+    (below the root: the distributions continued linearly). Taken on the blade's surface (section_surface:
+    what the CAD is made from). Until 4 Dec 2026 it was para.py's root section, which para.py builds at skew 0
+    whatever the root's skew is, and below the root that extent scaled by the chord: a root with skew, or one
+    whose pitch, skew or rake change under it, was then judged where it is not. points: not used (kept for the
+    callers of before)."""
+    surf = section_surface(design, params) if surf is None else surf
+    x = section_at(surf, design.r0 if r is None else r)[:, 0]
+    return float(x.min()), float(x.max())
+
+
+def _root_depth(design, params, surf=None):
+    """(depth, found) of a conic hub's root extension: how far (m) the blade runs below its root radius so that
+    the section it ends on lies ROOT_MARGIN of the span (at least ROOT_MARGIN_M) under the hub's smallest
+    radius along that section's own axial extent: the least depth that does. The section below the root is
+    another one (its pitch angle grows towards the axis; its chord, skew and rake run on, so it can lie well
+    forward or aft of the root), so the depth is searched from the root inwards in steps of a quarter of that
+    margin, then by bisection. found False: no depth serves (the hub ends, or closes, under the root): the
+    deepest tried."""
+    hub, R = design.hub, design.radius
+    surf = section_surface(design, params) if surf is None else surf
+    margin = max(ROOT_MARGIN * (R - design.hub_radius), ROOT_MARGIN_M)
+
+    def short(r):                       # <= 0: the section at the radius r (m) lies the margin inside the hub
+        a, b = root_extent(design, params, r=r / R, surf=surf)
+        return r + margin - hub.min_radius(a, b)
+
+    r, step = design.hub_radius, 0.25 * margin
+    if short(r) <= 0.0:
+        return 0.0, True                                      # the root section itself is inside the hub
+    while r - step > ROOT_FLOOR * design.hub_radius:
+        if short(r - step) <= 0.0:
+            lo, hi = r - step, r                              # inside at lo, not at hi
+            for _ in range(24):
+                mid = 0.5 * (lo + hi)
+                lo, hi = (mid, hi) if short(mid) <= 0.0 else (lo, mid)
+            return float(design.hub_radius - lo), True
+        r -= step
+    return float(design.hub_radius - r), False
+
+
+def root_extension(design, params, points=None, surf=None):
+    """How far (m) the blade runs below its root radius into a conic hub (0 for the cylinder, whose surface
+    carries the root ring): down to ROOT_MARGIN of the span (at least ROOT_MARGIN_M) under the hub's smallest
+    radius along the axial extent of the section it ends on (_root_depth; root_on_hub says whether that
+    section is inside the hub). points: not used (kept for the callers of before)."""
+    return _root_depth(design, params, surf)[0] if design.hub_cone else 0.0
+
+
+def _footprint(surf, hub, r_lo, radius, n=ROOT_POINTS, steps=ROOT_SCAN):
+    """Where a blade's surface leaves a conic hub, a point per station round the section: from the section at
+    r/R r_lo (inside the hub) outwards along the blade to the first point outside the hub (steps up to the
+    hub's largest radius, then bisection). Returns (points (n, 3) m, why): why None, or what is wrong at some
+    station: the blade is not inside the hub at r_lo, it is still inside at the hub's largest radius, it comes
+    back into the hub further out, or it leaves the hub through one of its ends (the base plane, the tip) and
+    not through its surface."""
+    xi = np.arange(int(n)) / float(n)
+    r_hi = hub.r_max / radius * (1.0 + 1e-6) + 1e-9
+    if r_hi >= surf.r_tip:
+        return None, "the hub is as wide as the blade"
+
+    def outside(r):                                           # > 0 outside the hub, m; r (n,) or (n, k)
+        r = np.asarray(r, dtype=float)
+        pts = surf.b(xi.reshape((-1,) + (1,) * (r.ndim - 1)) + 0.0 * r, surf.eta_of_r(r))
+        return r * radius - hub.radius(pts[..., 0]), pts
+
+    rr = np.linspace(r_lo, r_hi, int(steps) + 1)
+    g = outside(np.broadcast_to(rr, (len(xi), len(rr))))[0]
+    out = g > 0.0
+    if out[:, 0].any():
+        return None, "the section it ends on in the hub is not inside the hub"
+    first = out.argmax(axis=1)                                # the top is outside everywhere
+    if (~out & (np.arange(len(rr))[None, :] > first[:, None])).any():
+        return None, "its surface enters the hub again above the root"
+    lo, hi = rr[first - 1], rr[first]
+    for _ in range(48):
+        mid = 0.5 * (lo + hi)
+        o = outside(mid)[0] > 0.0
+        lo, hi = np.where(o, lo, mid), np.where(o, mid, hi)
+    g_lo, pts = outside(lo)
+    end = g_lo < -1e-7 * radius                               # still well inside: the hub ends there
+    if end.any():
+        x = float(pts[end, 0].mean())
+        fore = abs(x - hub.x_base) < abs(x - hub.x_tip)
+        return pts, (f"it runs over the hub's {'forward end (its base plane' if fore else 'aft end (its tip'}, x "
+                     f"{1000.0 * (hub.x_base if fore else hub.x_tip):.0f} mm)")
+    return pts, None
+
+
+def sector_gap(footprint, hub, blades):
+    """How far (deg) a blade's footprint on its hub stays inside its own 360/Z sector, the sector laid on the
+    footprint's mid-line (hub_new._centred_centre_curve, as the CAD lays it: prop_hub.propeller_solid and
+    hub_new's hub sector): 180/Z less the footprint's largest angle from that line. Below 0 the blades' roots
+    overlap; the CAD wants hub_new.FOOT_MARGIN_DEG. RuntimeError (hub_new's) when the line cannot be laid."""
+    import hub_new
+    th = np.arctan2(footprint[:, 1], footprint[:, 2])
+    th_ref = float(np.arctan2(np.sin(th).mean(), np.cos(th).mean()))
+    p_h = hub_new._centred_centre_curve(footprint, th_ref, hub.x_base, hub.x_tip)[0]
+    rel = np.arctan2(np.sin(th - th_ref), np.cos(th - th_ref)) - p_h(footprint[:, 0])
+    return float(np.degrees(np.pi / int(blades) - np.abs(rel).max()))
+
+
+def root_on_hub(design, params, surf=None):
+    """How the blade's root meets its hub, on the surface the CAD is made from (4 Dec 2026, the user: a root
+    section not completely on or inside the hub must never pass; every component added to a body gets this
+    check). A dict:
+        extension   m, how far the blade runs below its root into a conic hub (0: a cylinder)
+        extent      (x_lo, x_hi) of the root section, m
+        footprint   (n, 3) m, the blade frame: where the blade's surface leaves the hub (on a cylinder the root
+                    section itself); None when it is not found
+        gap_deg     how far the footprint stays inside its own 360/Z sector (sector_gap); None without it
+        problems    what is wrong, as messages; []: the root lies completely on the hub
+    The problems. A cylinder: the hub does not reach 2 % of the root's axial extent beyond it at both ends. A
+    cone: it does not reach under the whole root; no depth of the root extension puts the section the blade
+    ends on inside the hub; chord, thickness or pitch not positive down to that section; the blade leaves
+    the hub through one of its ends, or comes back into it further out, or its footprint lies within 2 % of
+    its extent of one of the hub's ends. Either: the footprint does not stay hub_new.FOOT_MARGIN_DEG inside
+    its sector (the blades' roots overlap on the hub)."""
+    import hub_new
+    hub = design.hub
+    surf = section_surface(design, params) if surf is None else surf
+    a, b = root_extent(design, params, surf=surf)
+    margin = 0.02 * (b - a)
+    out = {"extension": 0.0, "extent": (a, b), "footprint": None, "gap_deg": None, "problems": []}
+    mm = lambda v: f"{1000.0 * v:.0f}"
+    ends = f"the hub (x from {mm(hub.x_base)} to {mm(hub.x_tip)} mm)"
+    if design.hub_cone:
+        need = max(ROOT_MARGIN * (design.radius - design.hub_radius), ROOT_MARGIN_M)
+        if not hub.covers(a, b, margin) or hub.min_radius(a - margin, b + margin) <= need:
+            out["problems"].append(f"{ends} does not reach under the whole blade root (x from {mm(a)} to {mm(b)} mm)")
+            return out
+        depth, found = _root_depth(design, params, surf)
+        out["extension"] = depth
+        r_ext = (design.hub_radius - depth) / design.radius
+        if not found:
+            out["problems"].append(f"{ends} does not hold the whole blade root (x from {mm(a)} to {mm(b)} mm): run "
+                                   f"into the hub, the blade finds no section inside it (down to {mm(depth)} mm "
+                                   f"under the root); the root is not completely on the hub")
+            return out
+        bad = [c for c in ("chord", "thickness", "pitch") if float(design.prop(c)(r_ext)) <= 0.0]
+        if bad:
+            out["problems"].append(f"{', '.join(bad)} not positive at the root extended into the hub (r/R {r_ext:.3f})")
+            return out
+        fp, why = _footprint(surf, hub, r_ext, design.radius)
+        if why:
+            out["problems"].append(f"the blade's root is not completely on the hub: {why}")
+            return out
+        fa, fb = float(fp[:, 0].min()), float(fp[:, 0].max())
+        if not hub.covers(fa, fb, 0.02 * (fb - fa)):
+            out["problems"].append(f"{ends} does not reach beyond the blade's footprint on it (x from {mm(fa)} to "
+                                   f"{mm(fb)} mm): the root is not completely on the hub")
+            return out
+    else:
+        if not hub.covers(a, b, margin):
+            out["problems"].append(f"hub height {mm(design.hub_height)} mm does not cover the blade root (x from "
+                                   f"{mm(a)} to {mm(b)} mm; the hub from {mm(hub.x_base)} to {mm(hub.x_tip)} mm)")
+            return out
+        fp = section_at(surf, design.r0)
+    out["footprint"] = fp
+    try:
+        out["gap_deg"] = sector_gap(fp, hub, params.blades)
+    except (RuntimeError, ValueError) as exc:                 # hub_new's centred curve, or its spline fit
+        out["problems"].append(f"the hub's sector cannot be laid round the blade's root: {exc}")
+        return out
+    if out["gap_deg"] < hub_new.FOOT_MARGIN_DEG:
+        out["problems"].append(f"the blades' roots overlap on the hub: with {params.blades} blades each has "
+                               f"{360.0 / params.blades:.4g} deg of it, and the root's footprint clears its "
+                               f"sector's edges by {out['gap_deg']:.1f} deg (at least "
+                               f"{hub_new.FOOT_MARGIN_DEG:g} deg)")
+    return out
 
 
 def design_checks(design, params, clearance_mm=CLEARANCE_MM, points=None, gap_mm=None, hub=True):
     """(problems, warnings) of a design. Problems make it unbuildable: a hub
     radius not between 0 and 90 % of the blade radius; chord, thickness or
-    pitch not positive inside the blade; with the hub, a hub too short for the
-    blade root (hub_new: the hub, from its upstream end, must reach 2 % of the
-    root section's axial extent beyond it); a conic hub that does not reach under
-    the whole root section (the blade, extended into the hub, would stick out
-    of its base plane or its nose), or chord, thickness or pitch not positive
-    down to the extended root. The warning: blades closer than
+    pitch not positive inside the blade; with the hub, a root that does not
+    lie completely on it (root_on_hub, on the surface the CAD is made from:
+    a hub too short for the blade root; a conic hub that does not reach under
+    the whole root, or the section the blade ends on inside it not inside the
+    hub; chord, thickness or pitch not positive down to that section; the
+    blades' roots overlapping on the hub). The warning: blades closer than
     clearance_mm (the MSc check), so neighbouring blades interfere; the design
     tool still builds the CAD then. points (blade_points at x_blade_new's
     stations) and gap_mm save computing them again."""
@@ -1459,42 +1624,15 @@ def design_checks(design, params, clearance_mm=CLEARANCE_MM, points=None, gap_mm
             out.append(f"{c} not positive from r/R {rr[np.argmax(v <= 0.0)]:.3f}")
     if out:
         return out, []
-    pts = blade_points(design, params)[0] if points is None else points
     if gap_mm is None:
+        pts = blade_points(design, params)[0] if points is None else points
         gap_mm = clearance(pts, params.blades) * 1000.0
     warnings = []
     if gap_mm < clearance_mm:
         warnings.append(f"blades {gap_mm:.1f} mm apart, less than {clearance_mm:g} mm (the clearance check): "
                         f"neighbouring blades interfere")
     if hub:
-        a, b = root_extent(design, params, pts)
-        margin = 0.02 * (b - a)
-        if design.hub_cone:
-            hp = design.hub
-            r_min = hp.min_radius(a - margin, b + margin)
-            need = max(ROOT_MARGIN * (design.radius - design.hub_radius), ROOT_MARGIN_M)
-            if not hp.covers(a, b, margin) or r_min <= need:
-                out.append(f"the hub (x from {1000.0 * hp.x_base:.0f} to {1000.0 * hp.x_tip:.0f} mm) does not reach "
-                           f"under the whole blade root (x from {1000.0 * a:.0f} to {1000.0 * b:.0f} mm)")
-            else:
-                ext = root_extension(design, params, pts)
-                r_ext = (design.hub_radius - ext) / design.radius
-                a2, b2 = root_extent(design, params, pts, r_ext)
-                bad = [c for c in ("chord", "thickness", "pitch") if float(design.prop(c)(r_ext)) <= 0.0]
-                if bad:
-                    out.append(f"{', '.join(bad)} not positive at the root extended into the hub (r/R "
-                               f"{r_ext:.3f})")
-                elif not hp.covers(a2, b2, 0.02 * (b2 - a2)):
-                    out.append(f"the hub (x from {1000.0 * hp.x_base:.0f} to {1000.0 * hp.x_tip:.0f} mm) does not "
-                               f"cover the blade root extended into it (x from {1000.0 * a2:.0f} to "
-                               f"{1000.0 * b2:.0f} mm)")
-        else:
-            x0 = design.hub_front
-            x1 = x0 + design.hub_height
-            if not (x0 < a - margin and b + margin < x1):
-                out.append(f"hub height {1000.0 * design.hub_height:.0f} mm does not cover the blade root (x from "
-                           f"{1000.0 * a:.0f} to {1000.0 * b:.0f} mm; the hub from {1000.0 * x0:.0f} to "
-                           f"{1000.0 * x1:.0f} mm)")
+        out += root_on_hub(design, params)["problems"]
     return out, warnings
 
 

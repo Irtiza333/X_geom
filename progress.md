@@ -1281,6 +1281,81 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   Rudder folder relations 36, rudder_modify 140. His test set-up bb2/outputs/bb2_prop_setup_test.txt (format
   1, converted when read) there: 18 free variables, its own design buildable; with its bounds 6 of the first
   20 points cannot be built, 273 of the 400 drawn then can.
+- The root on its body: a root section that is not completely on or inside the hub or the hull is refused (4 Dec
+  2026; the user, with a picture of a blade's end standing out of its conic hub: of the samples
+  Initial_sampling.py drew, "many cases like this were allowed where the root section is not completely on/
+  inside the conic hub. we always need to have a root section intersection check for props and components while
+  being added to a body/ hull"). His campaign: a 40-variable set-up of BB2's propeller on a conic hub (pitch,
+  chord, thickness, camber, skew and rake free), 50 samples, 34 accepted, 13 refused late by the CAD (12 "hub
+  centring: ... the hub is too short for this root section", 1 footprint overlap). The cause: blade_modify
+  judged the root where para.py's points have it, and para.py builds the root section at skew 0 whatever the
+  root's skew is; the section the blade ends on inside a conic hub was that extent scaled by the chord. With the
+  root's skew free (his samples: -23 to +36 deg) the root lay up to 0.5 m along the axis from where it was
+  judged. In 19 of the 34 accepted CADs the blade's end lies outside the cone (by 2 to 480 mm; their STEP holds
+  the blade's own end face, a cylinder face, uncovered: seen in two of them, and not in one whose end is
+  inside), and all 13 the CAD refused had passed the design check.
+  - `blade_modify.py`: the root is taken on the blade's surface, the CAD's (section_surface, section_at;
+    root_extent at the root and at any radius below it, where the distributions run on linearly). root_extension
+    is the least depth whose section lies the margin (2 % of the span, at least 5 mm) inside the hub at every
+    point, searched from the root inwards (_root_depth; before: a fixed point on the scaled extent). New
+    root_on_hub(design, params): the extension, the root's extent, the footprint (where the blade's surface
+    leaves the hub: at 240 stations round the section the first crossing outwards from the blade's end, by scan
+    and bisection; on a cylinder the root section), its clearance from its own 360/Z sector (sector_gap:
+    hub_new's centred curve, the measure the CAD uses) and the problems: the hub does not reach under the whole
+    root; no depth puts the blade's end inside the hub; chord, thickness or pitch not positive down to it; the
+    blade leaves the hub through one of its ends, or comes back into it further out; the footprint within 2 % of
+    its extent of a hub end; the blades' roots overlapping on the hub (the footprint less than 1 deg inside its
+    sector); a cylinder: the hub not 2 % of the root's extent beyond it at both ends. design_checks reports
+    them, so design_problems, the tool's status bar, the Vehicle tab, xgeom_space.Space.problems,
+    Initial_sampling.py's sampling and xgeom_headless.py all refuse such a design. blade_surface(design, params,
+    extension=None); the points arguments of root_extent and root_extension are no longer used.
+  - `blade_sections.py`: the tables' shape splines are kept between designs (a SectionsBladeSurface took 0.2 s
+    to make, now 5 ms), so a design check of a blade with section tables on a conic hub takes about 0.1 s.
+  - `prop_hub.py`: root_outside(blade, hub), how far the blade solid's root ring lies outside the hub;
+    propeller_solid builds nothing on a blade whose ring is not inside it (RuntimeError), whoever calls it. The
+    hub's cut of the blade is checked as well (_cut_blade, inside_hub): one solid with nothing of it left
+    inside the hub. OpenCascade can return the blade split at the cone's surface with both parts kept (one of
+    the user's samples, case 49: the sector then came out as no solid); such a cut is refused by name.
+  - `xgeom_vehicle.py`: inside_hull(design, points); place_rudder's info has off (the part of the root
+    extrusion's inner end that is not inside the hull) and off_x; assemble's info has problems and warnings
+    (root_checks): a rudder, fin or wing whose root is not completely on the hull is a problem (its root reaches
+    past the hull's end, is wider than the hull there, or its extrusion comes out of the hull again); a
+    propeller whose hub is not joined to the hull, or is more than 1 % wider than the hull where it starts, a
+    warning (prop_x up to 2 stays allowed). `xgeom_tool.py` (also in the Rudder folder): the Vehicle tab shows
+    them in the status bar and Vehicle CAD builds nothing with a problem; `vehicle_cad.py`: run_vehicle refuses.
+  - `xgeom_headless.py`: CHECKS = 2, written into <case>_cad.json; a round's accepted case built under older
+    checks is checked and built again (the accepted CADs of before are not kept as they are), and a design that
+    gets no CAD keeps no <case>.step or <case>.iges, an earlier build's neither: the CAD files in a round's
+    folder are the accepted designs'. `Initial_sampling.py`: the rows of a round-0 table kept from an earlier
+    run that cannot be built are said.
+  On the user's 50 samples: 33 pass the checks (29 of the 34 accepted, with the extension found on the
+  surface; case 39, which the CAD had refused; the three not built before), 17 are refused before any CAD (9
+  find no depth at which the blade's end is inside the cone, 4 have a root past the hub's ends, 2 come back
+  into the hub above the root, 1 runs out of thickness under it, 1 has overlapping roots: case 13, with the
+  CAD's own number, -20.2 deg), among them 12 of the CAD's 13 refusals and 5 of the accepted. His round run
+  again in the cloud on the campaign as it stands (his table and lists, the records of before; xgeom_headless.py
+  --round 0, 2 workers): the accepted cases of before checked and built again, 32 CADs, each one valid solid
+  with no face of the blade's end left (39 to 885 s on two shared cores; the slow ones in the tip's cuts, not
+  at the root), the 17 refused in 1 to 2 s each, no CAD file left of the 5, and case 49 refused in the CAD
+  (the cut, above; with the hub as NURBS it builds: not built in). Of 300 random designs of his set-up 48 %
+  pass (21 % find no depth inside the hub, 16 % have a root past the hub's ends, 10 % run out of thickness,
+  pitch or chord under the root). The set-up's own design: extension 82.0 mm (it was 70.1). para.py is
+  unchanged: its points file and the clearance check still have the root section at skew 0, the MSc convention
+  (a root skew is a turn of the whole blade about its axis and a shift along it, which the rake gives too:
+  holding the root's skew at 0 keeps the two apart).
+  For the web app: additive, and more is refused (a blade whose root is not on its hub; in the Vehicle CAD an
+  appendage whose root is not on the hull): assemble's info has problems, warnings, <kind>_off and <kind>_off_x;
+  blade_modify.root_on_hub, section_surface, section_at, sector_gap; a conic hub's root extension is another
+  number; prop_hub.root_outside and inside_hub; propeller_solid and run_vehicle raise RuntimeError for a root
+  off its body. No file key is new or changed.
+  Tests: blade 88 (test_root: the root on the surface, the least depth, the footprint, the problems; 94 with
+  --gui --cad: the cone hub's sector has no face of the blade's end and the CAD's footprint clearance is
+  root_on_hub's), hull 70 (the roots on the hull; 71 with --vehicle-cad), workflow 24 (a conic hub with the
+  root's skew free; accepted cases of older checks built again; no CAD file kept without a CAD; 25 with --cad),
+  tool 84 with the window, wing 80, files 62, relations 137, rudder_modify 150, hull_modify 17; the contract
+  test passes (273). In the Rudder folder: tool 83, relations 48, rudder_modify 150. `_cad_compare.py`: of the
+  blade's cases only the cone hub's sector differs (its extension); `_cad_reference.py` gives the same seven
+  rows, so reference/ stays as it is.
 
 ## Next steps
 
@@ -1297,6 +1372,12 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   rake fit poorly as 2 segments.
 - Propeller: the BB2 assembly (hull, bb2_prop.txt, stern planes) in the Vehicle tab. (A campaign's CAD is the
   set-up's own part since 3 Dec 2026, xgeom_headless.py: the cylinder hub's DRDC files or a conic hub's faces.)
+  The root (4 Dec 2026): para.py builds the root section at skew 0, so its points file and the clearance check
+  are off for a root with skew (the CAD and the root checks follow the surface); a conic hub's sector comes
+  out with its cone in two faces when the hub's seam falls inside the sector (3 of the 32 samples built: 11
+  faces in the place of 10): the seam turned away from the blade if a mesh script counts on the faces. A cut
+  of the blade by the cone that OpenCascade gets wrong (1 of 33) builds with the hub as NURBS: a retry, if it
+  turns out common on the desktop.
 - Input files, steps 4 and 5: the assembly file in the Vehicle tab (Load and Save assembly), then a campaign on
   the assembly, several components in one run (claude/xgeom-file-formats.md).
 - Optimisation (the workflow of 3 Dec 2026): the infill code (Prop_hull's gp_infill_from_training_data.py) on

@@ -610,18 +610,34 @@ campaign's steps and files follow the Prop_hull pipeline (`pipeline_config.py`: 
 - `<tag>_control_points.txt`: a design vector per row under the variables' names, 10 figures.
 - Round 0 is a Latin hypercube over the bounds (scipy, `random-cd`). A point whose design cannot be built is
   no sample (`xgeom_space.Space.problems`: an entry outside its bounds, a relation that does not hold,
-  dependent bounds that cross, a design its component refuses: the blade's clearance check, a rudder modified
-  below H that leaves the original): then a hypercube 20 times larger is drawn and the most spread-out
-  buildable points kept, as the Prop_hull optimizer's round 0. The settings are at the top of
-  `Initial_sampling.py` (N_SAMPLES, LHS_SEED, LHS_OPTIMIZATION, OVERSAMPLE, FIGURES).
+  dependent bounds that cross, a design its component refuses: the blade's clearance check, a blade whose root
+  is not completely on its hub (below), a rudder modified below H that leaves the original): then a hypercube
+  20 times larger is drawn and the most spread-out buildable points kept, as the Prop_hull optimizer's round
+  0. The settings are at the top of `Initial_sampling.py` (N_SAMPLES, LHS_SEED, LHS_OPTIMIZATION, OVERSAMPLE,
+  FIGURES).
+- The root on its body (4 Dec 2026, the user: a root section not completely on or inside the hub or the hull
+  must never pass). A blade: `blade_modify.root_on_hub`, on the surface the CAD is made from (not on para.py's
+  points, whose root section is built at skew 0): the hub must reach beyond the root at both ends; into a
+  conic hub the blade runs below its root by the least depth that puts the whole section it ends on inside the
+  hub (the margin: 2 % of the span, at least 5 mm), chord, thickness and pitch positive down to it; the blade
+  leaves the hub through its surface, once; its footprint stays inside its own 360/Z sector (the blades'
+  roots do not overlap). A design that fails is a problem of `design_checks`: no CAD in the tool, no sample,
+  no CAD from `xgeom_headless.py`; and `prop_hub.propeller_solid` builds nothing on a blade whose root ring is
+  not inside the hub, or when the hub's cut leaves anything of the blade inside the hub (OpenCascade's boolean
+  can fail so). A rudder, fin or wing on the hull (the Vehicle tab): the inner end of its root extrusion
+  must lie inside the hull at every point (`xgeom_vehicle.inside_hull`), else `assemble`'s
+  `info['problems']` names it and no Vehicle CAD is built; a propeller whose hub is not joined to the hull, or
+  is wider than the hull where it starts, is in `info['warnings']`.
 - `xgeom_headless.py` is XGeom without the window: each design is built as its component's CAD button builds
   it (the adapters), from a sample file and its set-up, or from a set-up file alone (`python xgeom_headless.py
   my_blade.txt --out geometry/original`: the original). Per design: `<case>.txt` (the design as a set-up of its
   own, which the tool opens), `<case>.step`, `<case>.iges` (a blade's own; the others with `--iges`), the
   component's case files and `<case>_cad.json` (the outcome). Each build runs in a process of its own with a
   timeout (2000 s), `--workers` at a time. A sample that cannot be built, or a solid that is not valid, gets no
-  CAD and the reason, and its case goes to the rejected list. A case in the accepted list is skipped on a
-  second run.
+  CAD and the reason, and its case goes to the rejected list; it keeps no `<case>.step` or `<case>.iges` (an
+  earlier build's are removed too), so the CAD files in a round's folder are the accepted designs'. A case in
+  the accepted list is skipped on a second run, unless its CAD was built under older design checks
+  (`xgeom_headless.CHECKS`, kept in `<case>_cad.json`; 2 since 4 Dec 2026): it is then checked and built again.
 - Not yet: several components in one run (the assembly); the infill code and the mesh, `.def` and training
   steps of Prop_hull, which still take their variables from `blade_design.py`; limits a set-up file cannot
   state (Prop_hull's blade mass and inertia within 2 % and its hub-end margin).
@@ -879,3 +895,14 @@ modules `xgeom_space.py`, `xgeom_headless.py`; `xgeom_files.SAMPLE`, `Sample`, `
 `samples_dir` and `design_space`, `round_tag`). Gone, none of it used by the app: the MSc `Initial_sampling.py`
 (the new one keeps the name), `cad_worker.py`, `blade_vary.read_vary` and `read_free`,
 `pipeline_config.initial_sampling_paths`.
+
+4 Dec 2026: the root on its body (Optimization workflow, above). For the web app: additive, and more is
+refused. `blade_modify`: `root_on_hub(design, params)`, `section_surface`, `section_at`, `sector_gap`;
+`blade_surface(design, params, extension=None)`, `root_extent(..., surf=None)` and `root_extension(...,
+surf=None)` take one more optional argument; a conic hub's root extension is another number than before (the
+least depth found on the blade's surface), and `design_checks` has new problems (a root not completely on the
+hub, the blades' roots overlapping on it). `xgeom_vehicle.assemble`'s `info` gains `problems`, `warnings`,
+`<kind>_off` and `<kind>_off_x`; `place_rudder`'s info `off` and `off_x`; new `inside_hull`, `root_checks`.
+`prop_hub.root_outside` and `inside_hub`; `propeller_solid` and `vehicle_cad.run_vehicle` raise RuntimeError
+for a root off its body. `xgeom_headless.CHECKS`, and `checks` in `<case>_cad.json`. No file key is new or
+changed.

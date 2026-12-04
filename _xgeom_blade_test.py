@@ -76,6 +76,14 @@ def refused(fn, *args):
         return 1
 
 
+def runtime_error(fn, *args):
+    try:
+        fn(*args)
+        return 0
+    except RuntimeError:
+        return 1
+
+
 def test_file(tmp):
     print("\nthe table file (the geometry and the table: read_params, write_params)")
     import x_blade_new as XB
@@ -457,6 +465,79 @@ def test_hub(tmp, table):
           [isinstance(bs1, SectionsBladeSurface), diff, len(read_tables(tables)), "section_tables tables.dat" in
            open(comp2).read(), os.path.basename(ld2.params.tables_path()) == "tables.dat",
            refused(BM.load_component, _without_tables(comp2, tmp))], [1, 0, 3, 1, 1, 1], 1e-7)
+
+
+def test_root(tmp, table):
+    print("\nthe root on its hub (blade_modify.root_on_hub): no root that is not completely on or inside the hub")
+    import dataclasses
+    p = BM.read_params(msc_file(tmp, table))
+    d, _ = BM.fit_design(p, segments=ONE)
+
+    def with_curve(design, name, fn):
+        e = design.copy()
+        c = e.curves[name]
+        e.curves[name] = BM.BladeCurve(c.u, fn(np.array(c.v, dtype=float)))
+        return e
+
+    surf = BM.section_surface(d, p)
+    root = BM.section_at(surf, d.r0, 600)
+    a, b = BM.root_extent(d, p)
+    ds = with_curve(d, "skew", lambda v: v + 20.0)                  # the whole blade 20 deg more skew
+    a_s, b_s = BM.root_extent(ds, p)
+    shift = np.deg2rad(20.0) * float(ds.prop("pitch")(ds.r0)) * ds.diameter / (2.0 * np.pi)   # theta_s P / (2 pi)
+    para_x = BM.blade_points(ds, p)[0][:53, 0]                      # para.py's root section: its skew set to 0
+    check("root_extent: the root section's axial extent on the blade's surface, the CAD's (every point at the "
+          "root radius; 600 points and 240 agree to 0.02 mm); 20 deg more skew moves it along the axis by the "
+          "skew-induced rake, theta_s P / (2 pi), which para.py's root section (built at skew 0) does not show",
+          [np.abs(np.hypot(root[:, 1], root[:, 2]) - d.hub_radius).max(), root[:, 0].min() - a, root[:, 0].max() - b,
+           abs(a_s - a) - shift, abs(b_s - b) - shift, abs(para_x.min() - a_s) > 0.9 * shift],
+          [0, 0, 0, 0, 0, 1], 2e-5)
+
+    dc = d.with_hub("cone", base=0.2, top=0.07, x=-0.4)
+    margin = max(BM.ROOT_MARGIN * (dc.radius - dc.hub_radius), BM.ROOT_MARGIN_M)
+    rows = []
+    for design in (dc, with_curve(dc, "skew", lambda v: v - 40.0)):       # the second lies forward, where the
+        info = BM.root_on_hub(design, p)                                  # cone is wider: a shallower extension
+        sf = BM.section_surface(design, p)
+        r_b = design.hub_radius - info["extension"]
+        end = BM.section_at(sf, r_b / design.radius)
+        less = BM.section_at(sf, (r_b + 0.02 * margin) / design.radius)   # a little less deep: not inside
+        fp = info["footprint"]
+        rows.append([len(info["problems"]), (design.hub.radius(end[:, 0]) - r_b).min() - margin,
+                     (design.hub.radius(less[:, 0]) - r_b - 0.02 * margin).min() < margin,
+                     np.abs(np.hypot(fp[:, 1], fp[:, 2]) - design.hub.radius(fp[:, 0])).max(),
+                     info["gap_deg"] > 1.0, info["extension"] - BM.root_extension(design, p)])
+    check("a conic hub: the blade runs below its root to the least depth that puts the whole section it ends on "
+          "the margin inside the hub (every point of it; a little less deep and it is not); the footprint, where "
+          "the blade's surface leaves the hub, lies on the hub; no problem. With 40 deg less skew the same",
+          rows, [[0, 0, 1, 0, 1, 0]] * 2, 1e-7)
+    print(f"       the root extension {1000 * BM.root_extension(dc, p):.1f} mm; with 40 deg less skew "
+          f"{1000 * BM.root_extension(with_curve(dc, 'skew', lambda v: v - 40.0), p):.1f} mm (the root further "
+          f"forward, where the cone is wider)")
+
+    aft = BM.design_problems(with_curve(dc, "skew", lambda v: v + 20.0), p)
+    cyl = BM.design_problems(with_curve(d, "skew", lambda v: v + 40.0), p)
+    over_c = BM.root_on_hub(with_curve(dc, "thickness", lambda v: 1.5 * v), p)
+    over_y = BM.root_on_hub(with_curve(d, "thickness", lambda v: 2.5 * v), p)
+    z7 = BM.root_on_hub(d, BM.with_blades(p, 7))
+    check("problems (no CAD, no sample): a root with skew that reaches past the hub's end, on the cone and on the "
+          "cylinder (the root's true place, not para.py's); the blades' roots overlapping on the hub (a thicker "
+          "root: the footprint leaves its 360/Z sector), on both; 7 blades of the MSc root still fit",
+          [len(aft), "does not reach under the whole blade root" in aft[0], len(cyl),
+           "does not cover the blade root" in cyl[0], len(over_c["problems"]), over_c["gap_deg"] < 1.0,
+           "roots overlap on the hub" in over_c["problems"][0], len(over_y["problems"]), over_y["gap_deg"] < 1.0,
+           len(z7["problems"]), 1.0 < z7["gap_deg"] < BM.root_on_hub(d, p)["gap_deg"]],
+          [1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1], 0)
+
+    steep = with_curve(dc, "chord", lambda v: np.r_[0.02, v[1:]])       # the chord falls steeply to the root
+    r_s = BM.root_on_hub(steep, p)
+    hub_only = dataclasses.replace(dc, hub_height=0.3)
+    check("a root whose distributions run away under it (the blade finds no section inside the hub, or one with no "
+          "positive chord, thickness or pitch) and a hub that ends under the root: problems, each naming the root "
+          "or the hub; without the hub (hub N) nothing is asked of the root",
+          [len(r_s["problems"]) > 0, any(w in r_s["problems"][0] for w in ("root", "hub")),
+           len(BM.root_on_hub(hub_only, p)["problems"]) > 0, len(BM.design_checks(hub_only, p, hub=False)[0])],
+          [1, 1, 1, 0], 0)
 
 
 def test_hub_extends(tmp, p, d, dc):
@@ -1084,6 +1165,29 @@ def test_cad(tmp, table):
           [out2["part"] == "sector", out2["valid"], n_solids, valid, vol / out2["volume_mm3"],
            out2["root_ring_mm"] < 1000.0 * dc.hub.min_radius(*BM.root_extent(dc, p)),
            out2["footprint_gap_deg"] > 1.0], [1, 1, 1, 1, 1, 1, 1], 1e-6)
+    import prop_hub as PH
+    hub_mm = dc.hub.scaled(1000.0)
+    inside = CK.box((-50.0, -20.0, 30.0), (50.0, 20.0, 60.0))        # in the hub's radius everywhere (mm)
+    outside = CK.box((150.0, -20.0, 60.0), (210.0, 20.0, 150.0))     # part of it out of the cone's narrow end
+    kinds = [CK.surface_kind(f) for f in CK.faces(solid)]
+    through = CK.box((-50.0, -20.0, 30.0), (50.0, 20.0, 400.0))      # from inside the hub out through its surface
+    cut = PH._cut_blade(through, PH.hub_solid(hub_mm), hub_mm)
+    boolean = PH._boolean
+    PH._boolean = lambda name, a, b, *rest: a                        # a cut that removes nothing (OpenCascade's
+    try:                                                             # failure on a sample of 4 Dec 2026)
+        no_cut = runtime_error(PH._cut_blade, through, PH.hub_solid(hub_mm), hub_mm)
+    finally:
+        PH._boolean = boolean
+    check("the root in the CAD itself: the built sector has no face of the blade's own end (a cylinder face is the "
+          "root ring left uncovered, as in a blade whose root is not inside its hub); the footprint's clearance as "
+          "the design's check gives it (root_on_hub, no CAD); prop_hub.root_outside of a solid inside the hub and "
+          "of one partly out of it, which propeller_solid refuses to build on; the hub's cut of a solid leaves "
+          "nothing of it inside the hub (inside_hub), and a cut that removes nothing is refused",
+          [kinds.count("cylinder"), out2["footprint_gap_deg"] - BM.root_on_hub(dc, p)["gap_deg"],
+           PH.root_outside(inside, hub_mm) < 0.0, PH.root_outside(outside, hub_mm) > 1.0,
+           runtime_error(PH.propeller_solid, outside, hub_mm, 5), PH.inside_hub(through, hub_mm) > 1.0,
+           PH.inside_hub(cut, hub_mm) < PH.CUT_IN_MM, len(CK.shapes(cut, "SOLID")), no_cut],
+          [0, 0, 1, 1, 1, 1, 1, 1, 1], 0.05)
     back = CK.read_iges(out2["cad_paths"]["iges"])
     with open(out2["cad_paths"]["iges"]) as fh:
         d = [ln for ln in fh.read().splitlines() if len(ln) >= 73 and ln[72] == "D"]
@@ -1110,6 +1214,7 @@ def main():
         test_space(tmp)
         test_forms(tmp)
         test_hub(tmp, table)
+        test_root(tmp, table)
         if test_geometry(tmp, table):
             test_adapter(tmp, table)
             test_adapter_vary(tmp, table)

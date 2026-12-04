@@ -347,8 +347,12 @@ def run_vehicle(out_dir, case, tasks, parts, info, placement, progress=print, se
     its case and its CAD into its own folder), then <case>_vehicle_setup.json in out_dir and the vehicle built
     from it (build_from_setup), in a process of its own unless separate is False. parts, info and placement as
     xgeom_vehicle.assemble had them when the build was asked for. progress(text) is told what runs. Returns a
-    dict as the adapters' builds do: report, message, error, warn, view (the vehicle's STEP), and the record."""
+    dict as the adapters' builds do: report, message, error, warn, view (the vehicle's STEP), and the record.
+    RuntimeError when a component's root is not completely on the hull (info['problems'], xgeom_vehicle.
+    root_checks): no vehicle is built with part of a root off the body."""
     t0 = time.time()
+    if info.get("problems"):
+        raise RuntimeError("the vehicle cannot be built: " + "; ".join(info["problems"]))
     steps, cad_parts = {}, {}
     for k in ORDER:
         if k in tasks:

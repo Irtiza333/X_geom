@@ -31,7 +31,7 @@ hypercube OVERSAMPLE times larger is drawn and the N_SAMPLES most spread-out bui
 Prop_hull optimizer's round 0). The vectors are rounded to FIGURES figures, so the table, the sample files and the
 CAD hold the same numbers.
 A later round: the infill code's table is read and its sample files written; a row that cannot be built is
-reported and still written (the CAD step rejects it).
+reported and still written (the CAD step rejects it). So is a row of a round-0 table kept from an earlier run.
 Nothing is overwritten: a round keeps its table and its sample files, and only the missing ones are written, so
 the script can be run again. The set-up must stay as it is during a campaign: design_space.dat is checked against it.
 """
@@ -201,7 +201,8 @@ def run(setup=None, round_num=0, root=None, samples=N_SAMPLES, seed=LHS_SEED, sa
         + (f", {len(space.fractions)} of them as fractions between dependent bounds" if space.fractions else ""))
     check_space(space, paths["design_space"], say)
     table = paths["control_points"]
-    if table.exists():
+    existed = table.exists()
+    if existed:
         rows, x = read_designs(table, space)
         say(f"{table.name}: {len(x)} designs" + (" (kept as it is: delete it to draw round 0 again)" if r == 0 else ""))
     elif r == 0:
@@ -213,8 +214,8 @@ def run(setup=None, round_num=0, root=None, samples=N_SAMPLES, seed=LHS_SEED, sa
         say(f"written {table}")
     else:
         raise SystemExit(f"{table} is not there: round {r}'s designs come from the infill code")
-    if r > 0:                                                            # the infill code's rows: say what fails
-        for row, xi in zip(rows, x):
+    if existed:                                # a table from before (the infill code's, or a round 0 kept): say
+        for row, xi in zip(rows, x):           # which of its rows cannot be built (the CAD step rejects them)
             problems = space.problems(xi)
             if problems:
                 say(f"  row {row} (case {case_id(r, row)}) cannot be built: {problems[0]}")

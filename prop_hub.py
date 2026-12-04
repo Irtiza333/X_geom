@@ -73,6 +73,8 @@ SECTOR_N = (41, 41, 321)      # the periodic wedge's grids: across the radius, a
 SECTOR_PAD = 0.05             # the wedge reaches this fraction of the hub's height beyond its ends
 SECTOR_OUT = 1.2              # ... and this times the hub's largest radius out from the axis
 FUZZY_MM = 1.0e-4             # the booleans' fuzzy value
+ROOT_OUT_MM = 0.1             # a blade's root ring may lie this far outside the hub (a cylinder's ring lies on it)
+CUT_IN_MM = 0.1               # ... and the blade cut by a conic hub this far inside it (the cut's own tolerance)
 
 
 @dataclass
@@ -269,19 +271,24 @@ def propeller_solid(blade, hub, n_blades, k=None):
     blade solid fused with the hub) or the periodic k/Z sector (the blade cut by the hub, its footprint's
     mid-line the centre curve p_h, the hub within the wedge of sector_wedge, the k blades turned 2 pi j / Z
     towards larger theta, all fused). blade: vehicle_cad.blade_solid's solid, its root ring inside the hub
-    (or on the cylinder's surface). Returns (solid, info): info has the footprint's clearance from the
-    sector's edges (deg) and the number of faces."""
+    (or on the cylinder's surface; RuntimeError when it is not: root_outside; and when the hub's cut of the
+    blade leaves anything of it inside the hub: _cut_blade). Returns (solid, info): info has the footprint's
+    clearance from the sector's edges (deg) and the number of faces."""
     import vehicle_cad as VC
     Z = int(n_blades)
     k = Z if k is None else int(k)
     if not 1 <= k <= Z:
         raise ValueError(f"k blades out of {Z}: k must lie in 1 .. {Z}")
+    out = root_outside(blade, hub)
+    if out > ROOT_OUT_MM:
+        raise RuntimeError(f"the blade's root is not completely on the hub: its root ring lies up to {out:.1f} mm "
+                           f"outside the hub ({hub.describe('mm')})")
     solid_hub = hub_solid(hub)
     turns = [VC.transformed(blade, VC.turn_x(-2.0 * np.pi * j / Z), np.zeros(3)) for j in range(k)]  # towards
     if k == Z:
         return _one_solid(VC.fuse([solid_hub] + turns), "the propeller"), {"blades": Z}
     import hub_new
-    blade_out = _boolean("Cut", blade, solid_hub) if not hub.cylinder else blade
+    blade_out = _cut_blade(blade, solid_hub, hub) if not hub.cylinder else blade
     fp = footprint(blade_out) if not hub.cylinder else _root_ring(blade)
     th_fp = np.arctan2(fp[:, 1], fp[:, 2])
     th_ref = float(np.arctan2(np.sin(th_fp).mean(), np.cos(th_fp).mean()))
@@ -297,6 +304,39 @@ def propeller_solid(blade, hub, n_blades, k=None):
     parts = [VC.transformed(blade_out, VC.turn_x(-2.0 * np.pi * j / Z), np.zeros(3)) for j in range(k)]  # larger
     solid = _one_solid(VC.fuse([hub_sector] + parts), f"the {k}/{Z} sector")
     return solid, {"footprint_gap_deg": gap, "blades": k, "theta_ref_deg": float(np.degrees(th_ref))}
+
+
+def root_outside(blade, hub, n=400):
+    """How far (mm) the blade solid's root ring, the edge its faces end on, lies outside the hub at most: its
+    points' distance from the axis less the hub's radius there (0 beyond the hub's ends). Not above 0: the
+    blade ends inside the hub (on a cylinder: on it), so the hub closes the root everywhere (4 Dec 2026: no
+    propeller is built with part of its root off the hub)."""
+    ring = _root_ring(blade, n)
+    return float((np.hypot(ring[:, 1], ring[:, 2]) - hub.radius(ring[:, 0])).max())
+
+
+def inside_hub(shape, hub, n=60):
+    """How far (mm) a shape reaches inside the hub at most, on its edges: the hub's radius there less the
+    points' distance from the axis (the hub has none beyond its ends). Not above 0 for a blade cut by its hub,
+    whose lowest edge is its footprint on the hub's surface."""
+    import vehicle_cad as VC
+    pts = np.vstack([_ck().edge_points(e, n) for e in VC._shapes(shape, "EDGE")])
+    return float((hub.radius(pts[:, 0]) - np.hypot(pts[:, 1], pts[:, 2])).max())
+
+
+def _cut_blade(blade, solid_hub, hub):
+    """The blade outside a conic hub: the blade solid cut by the hub, and the cut checked (4 Dec 2026): one
+    solid with nothing of it left inside the hub. OpenCascade can split the blade at the hub's surface and keep
+    both parts (seen on a root deep inside a cone: the cut came back as the whole blade in two solids); that is
+    no cut, and a sector built on it would carry the blade's end inside the hub: RuntimeError."""
+    import vehicle_cad as VC
+    out = _boolean("Cut", blade, solid_hub)
+    n, deep = len(VC._shapes(out, "SOLID")), inside_hub(out, hub)
+    if n != 1 or deep > CUT_IN_MM:
+        raise RuntimeError(f"the hub did not cut the blade at its root: the cut left {n} solid{'' if n == 1 else 's'} "
+                           f"reaching {max(deep, 0.0):.1f} mm inside the hub (OpenCascade's boolean failed on this "
+                           f"shape)")
+    return out
 
 
 def _one_solid(shape, what):

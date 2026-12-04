@@ -1585,7 +1585,9 @@ class App:
         parts = {k: parts[k] for k in XV.active(parts, self.placement)}      # on the vehicle (a count above 0)
         problems = [f"{NAMES[k].lower()}: {q}" for k, part in parts.items() for q in part["problems"]]
         problems += [f"{NAMES[k].lower()} not loaded: {e}" for k, e in self.errors.items()]
+        problems += list(self._vinfo.get("problems", ()))                # a root not completely on the hull
         warnings = [f"{NAMES[k].lower()}: {q}" for k, part in parts.items() for q in part.get("warnings", ())]
+        warnings += list(self._vinfo.get("warnings", ()))
         if problems:
             self.say("problem: " + "; ".join(problems), error=True)
         elif self._job is not None:
@@ -1655,6 +1657,9 @@ class App:
                 self.say(f"{label}: the vehicle cannot be built: " + problems[0], error=True)
                 return
             info = XV.assemble(parts, placement)[1]
+            if info.get("problems"):                                     # a root not completely on the hull
+                self.say(f"{label}: the vehicle cannot be built: " + info["problems"][0], error=True)
+                return
             case = self.case.get().strip() or "gui"
             # full bodies (fused); the blade: the part its panel's 'CAD writes' names, as a solid
             tasks = {k: self.adapters[k].build_task(case, half=False) for k in parts}

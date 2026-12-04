@@ -18,7 +18,8 @@ plots.
                             --root: the campaign folder): every sample of samples/<tag>/ into geometry/<tag>/,
                             and the lists Training_3d/<tag>_cad_accepted.txt and <tag>_cad_rejected.txt (a row
                             per case: the case number and its design vector), which the mesh step reads. A case
-                            already accepted is skipped, so it can be run again after a stop
+                            already accepted is skipped, so it can be run again after a stop; one accepted under
+                            older design checks (CHECKS) is checked and built again
 
 Written per design in --out (default: a folder 'cad' beside the file), the case named sample_<kind><case> for a
 sample (sample_blade12, the name the mesh script takes) and after the file for a set-up:
@@ -29,8 +30,9 @@ sample (sample_blade12, the name the mesh script takes) and after the file for a
     the component's other case files (the XCAD points, the design record)
     <case>_cad.json   the outcome: ok, the message, the files, the seconds
 A sample whose design cannot be built gets no CAD and the reason (xgeom_space.Space.problems: a relation that
-does not hold, dependent bounds that cross, a design its component refuses, blades that touch); so does a solid
-that is not valid.
+does not hold, dependent bounds that cross, a design its component refuses, blades that touch, a blade's root
+that is not completely on its hub); so does a solid that is not valid. A design that gets no CAD keeps none:
+its <case>.step and <case>.iges are removed, an earlier build's too.
 
 Each design is built in a process of its own, stopped after --timeout seconds (default 2000: OpenCascade can hang
 on a degenerate shape and cannot be interrupted from Python), so a bad design costs its own case only; --workers
@@ -58,6 +60,9 @@ ADAPTERS = {"blade": ("xgeom_blade", "BladeAdapter"), "hull": ("xgeom_hull", "Hu
             "fin": ("xgeom_wing", "FinAdapter"), "wing": ("xgeom_wing", "WingAdapter"),
             "bwb": ("xgeom_wing", "BwbAdapter")}        # a component file's kind -> its adapter (the tool's)
 TIMEOUT_S = 2000               # per design (Initial_sampling's CAD_TIMEOUT_S of the MSc pipeline)
+CHECKS = 2                     # the design checks a CAD was built under, in its <case>_cad.json: 2 since 4 Dec 2026
+                               # (a blade's root completely on its hub, and the root extension found on the
+                               # blade's surface). A round's accepted case of an older number is built again
 FIGURES = 10                   # the design vectors in the accepted and rejected lists (Initial_sampling.FIGURES)
 
 
@@ -91,11 +96,14 @@ def build(path, out_dir=None, setup=None, iges=False):
     out_dir = os.path.abspath(out_dir or os.path.join(os.path.dirname(path), "cad"))
     kind, case, setup = describe(path, setup)
     os.makedirs(out_dir, exist_ok=True)
-    out = {"case": case, "kind": kind, "source": path, "ok": False, "message": "", "files": {}}
+    out = {"case": case, "kind": kind, "source": path, "ok": False, "message": "", "files": {}, "checks": CHECKS}
     component = os.path.join(out_dir, f"{case}.txt")
 
     def done():
         out["seconds"] = round(time.time() - t0, 1)
+        if not out["ok"]:                                     # no CAD: none of this or an earlier build is kept
+            out["files"] = {k: v for k, v in out["files"].items() if k == "setup"}
+            out["message"] += _drop_cad(out_dir, case)
         with open(os.path.join(out_dir, f"{case}_cad.json"), "w") as fh:
             json.dump(out, fh, indent=1)
         return out
@@ -139,6 +147,21 @@ def build(path, out_dir=None, setup=None, iges=False):
     return done()
 
 
+def _drop_cad(out_dir, case):
+    """Remove a case's CAD files from out_dir: a design that gets no CAD keeps none (a solid that is not valid,
+    an earlier build under older checks, what a stopped build left half written). Returns a note for the
+    outcome's message: '', or the files that could not be removed (open in another program)."""
+    left = []
+    for ext in (".step", ".iges"):
+        path = os.path.join(out_dir, f"{case}{ext}")
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            left.append(os.path.basename(path))
+    return f" (could not remove {' and '.join(left)}: not a CAD to use)" if left else ""
+
+
 def run_one(path, out_dir=None, setup=None, iges=False, timeout=TIMEOUT_S):
     """build(), in a process of its own stopped after timeout seconds (0 or None: in this process). An error or
     a timeout is an outcome too (ok False, the reason as the message)."""
@@ -167,15 +190,15 @@ def run_one(path, out_dir=None, setup=None, iges=False, timeout=TIMEOUT_S):
         with open(log, "w") as fh:
             code = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
     except subprocess.TimeoutExpired:
-        return dict(failed, message=f"no CAD: stopped after {timeout:g} s (timeout)",
+        return dict(failed, message=f"no CAD: stopped after {timeout:g} s (timeout)" + _drop_cad(out_dir, case),
                     seconds=round(time.time() - t0, 1))
     if os.path.exists(record):
         with open(record) as fh:
             return json.load(fh)
     with open(log, errors="replace") as fh:
         last = [t for t in fh.read().strip().split("\n") if t.strip()][-1:]
-    return dict(failed, message=f"no CAD: the build stopped (exit {code}): " + (last[0].strip() if last else ""),
-                seconds=round(time.time() - t0, 1))
+    return dict(failed, message=f"no CAD: the build stopped (exit {code}): " + (last[0].strip() if last else "")
+                + _drop_cad(out_dir, case), seconds=round(time.time() - t0, 1))
 
 
 def run_many(paths, out_dir=None, setup=None, iges=False, timeout=TIMEOUT_S, workers=1, say=print, each=None):
@@ -218,6 +241,16 @@ def _rows(path):
     return out
 
 
+def _checks(out_dir, sample):
+    """The design checks a sample's CAD in out_dir was built under (its <case>_cad.json's 'checks'; None: no
+    record, or one of before 4 Dec 2026)."""
+    try:
+        with open(os.path.join(str(out_dir), f"{describe(sample)[1]}_cad.json")) as fh:
+            return json.load(fh).get("checks")
+    except (OSError, ValueError):
+        return None
+
+
 def _write_rows(path, rows):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="\n") as fh:
@@ -237,6 +270,13 @@ def run_round(round_num, root=None, iges=False, timeout=TIMEOUT_S, workers=1, sa
         raise SystemExit(f"no sample files in {paths['samples_dir']}: run Initial_sampling.py"
                          + (f" --round {round_num}" if round_num else "") + " first")
     accepted, rejected = _rows(paths["cad_accepted"]), _rows(paths["cad_rejected"])
+    old = [c for c in sorted(accepted) if c in samples and _checks(paths["geometry_dir"], samples[c]) != CHECKS]
+    if old:                                                   # built under other design checks: not kept
+        say(f"round {round_num}: {len(old)} accepted cases were built before the design checks of now (the root "
+            f"completely on its hub, 4 Dec 2026): checked and built again (cases "
+            + ", ".join(str(c) for c in old) + ")")
+        for c in old:
+            del accepted[c]
     todo = [c for c in sorted(samples) if c not in accepted]
     vectors = {}                                              # the round's table: each case's design vector
     if paths["control_points"].exists():

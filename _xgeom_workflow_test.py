@@ -82,6 +82,20 @@ def blade_setup(tmp):
     return ad.save_file(os.path.join(tmp, "blade_setup.txt")), free
 
 
+def cone_setup(tmp):
+    """A blade set-up on a conic hub with the skew of its root free (the MSc blade, the skew 1 segment, its
+    root's value within +-60 deg): a root with skew lies elsewhere along the axis, so many of its designs have
+    a root that is not on the hub."""
+    import xgeom_blade as XBL
+    ad = XBL.BladeAdapter(params=BLADE)
+    ad.set_hub_shape("cone")
+    ad.set_segments("skew", 1)
+    for n in ad.space.all_names:
+        ad.set_free(n, n in ("skew.v0", "skew.v1"))
+    ad.set_bounds("skew.v0", -60.0, 60.0)
+    return ad.save_file(os.path.join(tmp, "cone_setup.txt"))
+
+
 # --------------------------------------------------------------------------
 
 def test_sample_file(tmp):
@@ -242,6 +256,17 @@ def test_sampling(tmp):
            "row 2 (case 102) cannot be built" in said, refused(quiet, IS.run, None, 2, root_b),
            refused(quiet, IS.run, FIN, 0, root_b), refused(quiet, IS.run, None, 0, os.path.join(tmp, "nowhere"))],
           [1, 1, 1, 1, 1, 1, 1], 0)
+    cone = cone_setup(tmp)
+    (sc, xc, _), said = quiet(IS.run, cone, 0, os.path.join(tmp, "campaign_cone"), 6, 2)
+    roots = [BM.root_on_hub(sc.design(v), sc.ld.params) for v in xc]
+    far = sc.x0.copy()
+    far[sc.names.index("skew.v0")] = 55.0                               # the root 55 deg round: off the hub's end
+    check("round 0 on a conic hub with the root's skew free (4 Dec 2026): the designs whose root is not "
+          "completely on the hub are no samples (the reason said: the hub and the root); every design kept has "
+          "its root on the hub (blade_modify.root_on_hub: no problem, the footprint inside its sector); a root "
+          "55 deg round is refused by problems()",
+          ["cannot be built" in said and "blade root" in said, len(xc), sum(len(r["problems"]) for r in roots),
+           min(r["gap_deg"] for r in roots) > 1.0, len(sc.problems(far)) > 0], [1, 6, 0, 1, 1], 0)
     blank = os.path.join(tmp, "My  set ups", "of things")               # blanks, two in a row too
     os.makedirs(blank)
     setup_s = shutil.copy(FIN, os.path.join(blank, "my fin.txt"))
@@ -268,14 +293,20 @@ def test_headless(tmp, root, root_b, cad):
           [XH.describe(s0)[:2] == ("fin", "sample_fin0"), XH.describe(b0)[:2] == ("blade", "sample_blade0"),
            XH.describe(FIN) == ("fin", "fin", FIN), refused(XH.describe, paths["control_points"])], [1, 1, 1, 1], 0)
     out = os.path.join(tmp, "geometry_bad")
+    os.makedirs(out)
+    for ext in (".step", ".iges", ".txt"):                               # an earlier build's files
+        text_file(out, "sample_blade102" + ext, ["an earlier build"])
     res = XH.run_one(bad, out, timeout=0)
     with open(os.path.join(out, "sample_blade102_cad.json")) as fh:
         rec = json.load(fh)
     check("a sample that cannot be built: no CAD, the reason (the relation), the outcome also in "
-          "<case>_cad.json; a set-up is not built beside itself under its own name",
+          "<case>_cad.json with the design checks' number; an earlier build's .step and .iges removed (its other "
+          "files stay); a set-up is not built beside itself under its own name",
           [res["ok"], res["message"].startswith("no CAD: pitch.v7"), rec["message"] == res["message"],
-           res["case"] == "sample_blade102", XH.run_one(FIN, HERE, timeout=0)["ok"],
-           "replace it" in XH.run_one(FIN, HERE, timeout=0)["message"]], [0, 1, 1, 1, 0, 1], 0)
+           res["case"] == "sample_blade102", rec["checks"] == XH.CHECKS,
+           sorted(n for n in os.listdir(out) if not n.endswith(".json")) == ["sample_blade102.txt"],
+           XH.run_one(FIN, HERE, timeout=0)["ok"], "replace it" in XH.run_one(FIN, HERE, timeout=0)["message"]],
+          [0, 1, 1, 1, 1, 1, 0, 1], 0)
     if not CK.available():
         res = XH.run_one(s0, os.path.join(tmp, "geometry_none"), timeout=0)
         check("no OCCT binding here: the design's set-up file written, no CAD and the message says why",
@@ -319,6 +350,31 @@ def test_headless(tmp, root, root_b, cad):
            np.abs(rej[0, 1:] - table[6]).max(), {"sample_fin0.step", "sample_fin7.step", "sample_fin0.txt"} <= geo,
            "sample_fin6.step" in geo, len(again), "7 with CAD already" in said2],
           [8, 7, 1, 0, 1, 0, 1, 0, 1, 1], 0)
+    for case, line in ((3, None), (5, "chord.v3  -40")):                 # two CADs of before the checks of now,
+        record = os.path.join(paths["geometry_dir"], f"sample_fin{case}_cad.json")
+        with open(record) as fh:
+            rec = json.load(fh)
+        del rec["checks"]
+        with open(record, "w") as fh:
+            json.dump(rec, fh)
+        if line:                                                         # the second of a design those refuse
+            sample = os.path.join(paths["samples_dir"], f"sample_{case}.txt")
+            with open(sample) as fh:
+                text = fh.read().split("\n")
+            with open(sample, "w") as fh:
+                fh.write("\n".join(line if t.startswith(line.split()[0] + " ") else t for t in text))
+    third, said3 = quiet(XH.run_round, 0, root, False, 300, 2)
+    acc, rej = np.loadtxt(paths["cad_accepted"], ndmin=2), np.loadtxt(paths["cad_rejected"], ndmin=2)
+    geo = set(os.listdir(paths["geometry_dir"]))
+    with open(os.path.join(paths["geometry_dir"], "sample_fin3_cad.json")) as fh:
+        rec = json.load(fh)
+    check("accepted cases built under older design checks (their <case>_cad.json without today's number): checked "
+          "and built again, said so; the one that is still a design keeps its CAD, the one the checks refuse goes "
+          "to the rejected list and its .step is removed",
+          ["2 accepted cases were built before the design checks of now" in said3 and "(cases 3, 5)" in said3,
+           sorted(r["case"] for r in third) == ["sample_fin3", "sample_fin5", "sample_fin6"],
+           acc[:, 0].tolist() == [0, 1, 2, 3, 4, 7], rej[:, 0].tolist() == [5, 6], rec["checks"] == XH.CHECKS,
+           "sample_fin3.step" in geo, "sample_fin5.step" in geo], [1, 1, 1, 1, 1, 1, 0], 0)
     if cad:
         res = XH.run_one(b0, os.path.join(tmp, "geometry_blade"), timeout=900)
         check("a blade sample (--cad): sample_blade0.iges, the DRDC surfaces with the hub sector, and .step",

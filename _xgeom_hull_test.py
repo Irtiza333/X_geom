@@ -484,6 +484,21 @@ def test_rake(hull):
           [1, 1, 1, 1], 0)
 
 
+def runtime_error(fn, *args):
+    try:
+        fn(*args)
+        return 0
+    except RuntimeError:
+        return 1
+
+
+def VC_run(info):
+    """vehicle_cad.run_vehicle with this info and nothing to build: it refuses before any build when a root is
+    not completely on the hull."""
+    import vehicle_cad as VC
+    return VC.run_vehicle(HERE, "none", {}, {}, info, None)
+
+
 def test_parts(hull):
     print("\nthe propeller and the rudder as the Vehicle tab gets them (their adapters)")
     need = ["msc_blade.txt", "outputs/corner_points.dat", "outputs/thickness_params_H80_info.dat",
@@ -529,6 +544,26 @@ def test_parts(hull):
           f"TE at x {x_te:.4f} m, {1000 * r_te:.1f} mm; pitched {info['rudder_pitch'][0]:.2f} deg; extruded "
           f"{1000 * info['rudder_depth'][0]:.1f} mm (largest gap {1000 * gap:.1f} mm); {1000 * info['gap']:.0f} mm "
           f"clear of the blades")
+    # every root is checked on the hull it is added to (4 Dec 2026)
+    import dataclasses
+    whole_in = XV.inside_hull(d, whole - info["rudder_depth"][0] * eh)
+    at = lambda **kw: XV.assemble(parts, dataclasses.replace(pl, **kw))[1]
+    end, far, big = at(rudder_x=1.0), at(prop_x=1.01), at(prop_d=2.0 * pl.prop_d)
+    closed = at(prop_x=1.0)
+    check("the roots on the hull: the default placement has no problem and no warning (the whole root extrusion's "
+          "inner end inside the hull: inside_hull, by the hull's own section); a point on the axis is inside, one "
+          "off the body's end or beside it is not",
+          [len(info["problems"]), len(info["warnings"]), info["rudder_off"], bool(whole_in.all()),
+           *XV.inside_hull(d, np.array([[0.5 * L, 0.0, 0.0], [1.001 * L, 0.0, 0.0], [0.5 * L, 0.0, 1.01 * d.r],
+                                        [0.5 * L, 0.0, 0.99 * d.r]]))], [0, 0, 0, 1, 1, 0, 0, 1], 0)
+    check("a rudder whose root TE sits on the hull's very end, where SUBOFF closes on the axis: part of its root "
+          "has no hull round it: a problem that names the rudder and where (no Vehicle CAD: run_vehicle refuses); "
+          "the propeller behind the hull's end, or where the hull has closed, or with a hub wider than the hull "
+          "there: warnings",
+          [len(end["problems"]), end["problems"][0].startswith("rudder: its root is not completely on the hull"),
+           end["rudder_off"] > 0.0, end["rudder_off_x"][1] > 0.99 * L, len(far["problems"]), len(far["warnings"]),
+           "not joined to the hull" in far["warnings"][0], "not joined to the hull" in closed["warnings"][0],
+           "wider than the hull" in big["warnings"][0], runtime_error(VC_run, end)], [1, 1, 1, 1, 0, 1, 1, 1, 1, 1], 0)
     pl.rudder_rake = 0.0
     segs, info = XV.assemble(parts, pl)
     a, ec, eh, et = info["rudder_frames"][0]
@@ -825,6 +860,23 @@ def test_gui():
         check("a root TE off the hull (x/L above 1) is refused (red), the box shows the x/L in use",
               [app.status.cget("background") == XT.STATUS["error"][0], app.placement.rudder_x - dx,
                float(app.vset["rudder_x"].get()) - dx], [1, 0, 0], 1e-12)
+        app.vset["rudder_x"].set(1.0)                               # the root TE on the hull's very end, where
+        app.on_vehicle()                                            # SUBOFF closes: part of the root off the hull
+        app.update_views()
+        root.update()
+        red = app.status.cget("background") == XT.STATUS["error"][0]
+        said = app.status.cget("text")
+        app.on_vehicle_build()
+        root.update()
+        check("a root not completely on the hull (the rudders' root TE at x/L 1, where the hull closes): the status "
+              "bar says so in red, and Vehicle CAD builds nothing (no job started, the bar says why); back where "
+              "it was: vehicle ok",
+              [red, "rudder: its root is not completely on the hull" in said, app._job is None,
+               "the vehicle cannot be built" in app.status.cget("text")], [1, 1, 1, 1], 0)
+        app.vset["rudder_x"].set(dx)
+        app.on_vehicle()
+        app.update_views()
+        root.update()
         app.vrake.set(True)
         app.vset["rudder_rake"].set(0)
         app.on_vehicle()
