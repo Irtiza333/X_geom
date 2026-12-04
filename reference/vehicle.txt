@@ -10,6 +10,7 @@
 # ---- placement (the Vehicle tab; positions x/L, 0 the nose, 1 the aft end; angles in deg from the top towards starboard)
 # prop_x        0.99219
 # prop_d        0.254
+# props         1
 # rudder_x      0.97813
 # rudder_angle  180.0
 # rudders       4

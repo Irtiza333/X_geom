@@ -1226,13 +1226,14 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   BASE_RAKE's (-0.0019 D at the root, 0.0116 D at the tip, where it was 0.143), the rest the same bytes. For the
   web app: xgeom_files.py, para.py, blade_surface_new.py, x_blade_new.py, blade_extraction.py and msc_blade.txt
   change together; a stored blade of format 1 converts on reading; an older X_geom refuses a format 2 file
-  ("'format' is not a key of a blade file"). `reference/` is to be made again (`python _cad_reference.py`):
-  against the committed one the propeller's volume moves by 1.0e-8 of itself, its area by 2.2e-9 and its
-  centroid by 5e-6 mm, the vehicle's volume by 6e-12; the fin, the wing, the hull and the rudder are the same to
-  1e-14 (cloud, with the two database airfoils the samples name). The user's BB2 set-ups need nothing: they
-  convert when opened. Tests: files 62 (a format 1 file converted, written as 2, not converted twice; a newer
-  format, a rake tied to other variables refused), blade 89 with the window and the CAD, hull 67, tool 84, wing
-  80, relations 137, contract 273.
+  ("'format' is not a key of a blade file"). `reference/` was made again by the user on the desktop the same day
+  (`python _cad_reference.py`, pythonocc-core 7.9.0): against the one of 29 Nov the propeller's volume moves by
+  1.0e-8 of itself, its area by 2.2e-9 and its centroid by 5e-6 mm, the vehicle's volume by 6e-13; the fin, the
+  wing, the hull and the rudder are the same to the last digit, their STEP files differing in the time stamp
+  only (the cloud's run had given the same); vehicle.txt gains `# props 1`, the key of 1 Dec. The user's BB2
+  set-ups need nothing: they convert when opened. Tests: files 62 (a format 1 file converted, written as 2, not
+  converted twice; a newer format, a rake tied to other variables refused), blade 89 with the window and the
+  CAD, hull 67, tool 84, wing 80, relations 137, contract 273.
 - The optimization workflow: Initial_sampling.py reads the set-up file, XGeom headless builds the CAD (3 Dec
   2026; the user: the set-up file from the tool specifies everything about the design space; it is fed to
   Initial_sampling.py, which draws the Latin hypercube samples, the optimization parameters set there; a
