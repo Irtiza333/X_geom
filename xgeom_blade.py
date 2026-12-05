@@ -595,9 +595,22 @@ class BladeAdapter(REL.AdapterRelations):
                                      f"{cad['volume_mm3'] / 1e3:.2f} cm^3, {cad['faces']} faces"
                                      + (f", the root footprint {cad['footprint_gap_deg']:.1f} deg from the sector's "
                                         f"edges" if "footprint_gap_deg" in cad else ""))
+            if cad.get("seam_turn_deg"):
+                out["report"].append(f"  the hub's seam lay in the sector: the hub turned "
+                                     f"{cad['seam_turn_deg']:.0f} deg about its axis, so its surface is one face as "
+                                     f"in every design")
+            if cad.get("faces_in_order") is False:
+                out["report"].append("  its faces could not be told apart: they are in the order the booleans left "
+                                     "them in, which may not be other designs'")
+            nurbs = cad.get("hub_surfaces") == "nurbs"
+            if nurbs:
+                out["report"].append(f"  the hub as NURBS surfaces (its faces B-splines, the same solid): "
+                                     f"{cad['kernel_note']}")
             out.update(view=cad["cad_paths"]["step"],
                        message=f"{files}, {os.path.basename(cad['cad_paths']['iges'])} and {case}.step ({what}"
                                + (f", solid {'valid' if cad['valid'] else 'NOT valid'}" if "valid" in cad else "")
+                               + (", the hub as NURBS surfaces" if nurbs else "")
+                               + (", its faces NOT in the usual order" if cad.get("faces_in_order") is False else "")
                                + "); OCC viewer shows it"
                                + (f" (warning: {res['warnings'][0]})" if res["warnings"] else ""))
             return out

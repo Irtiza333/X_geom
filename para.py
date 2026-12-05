@@ -35,7 +35,9 @@ def para(MaxCamber, Pitch, ChordLength, MaxThickness, SkewAngle, Rake, R_values,
     skew_angle_at_R = SkewAngle(R_values)
     pitch = np.arctan2(pitch_dia_at_R, (2 * np.pi * R_values * (d / 2)))
     Rake_at_R = Rake(R_values) * d
-    skew_angle_at_R[0] = 0
+    # Every station at its own skew, the root too. Until 4 Dec 2026 the root station's skew was set to 0
+    # here (the MSc blade's convention), so the points of a blade whose root has skew had their root
+    # section elsewhere than the blade surface, the CAD, has it.
 
     
 

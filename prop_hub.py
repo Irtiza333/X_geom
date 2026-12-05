@@ -75,6 +75,15 @@ SECTOR_OUT = 1.2              # ... and this times the hub's largest radius out 
 FUZZY_MM = 1.0e-4             # the booleans' fuzzy value
 ROOT_OUT_MM = 0.1             # a blade's root ring may lie this far outside the hub (a cylinder's ring lies on it)
 CUT_IN_MM = 0.1               # ... and the blade cut by a conic hub this far inside it (the cut's own tolerance)
+FOOT_ON_MM = 0.01             # a face of the cut blade lies on the hub when its edges do, within this
+SEAM_CLEAR_DEG = 0.5          # the hub's seam is turned away when it lies in the sector's wedge or this close to it
+SECTOR_FACES = ("base", "cone", "side_lo", "side_hi", "nose",           # one blade on 1/Z of a conic hub: its
+                "face_down", "edge_le", "face_up", "edge_te", "tip")    # faces, in the order every CAD has them
+
+
+class KernelError(RuntimeError):
+    """A boolean of the CAD kernel that failed, or whose result is not what a boolean gives. propeller_solid
+    then builds a conic hub's sector again with the hub as NURBS surfaces."""
 
 
 @dataclass
@@ -223,15 +232,22 @@ def _boolean(name, a, b, fuzzy=FUZZY_MM):
     try:
         return getattr(_ck(), name.lower())(a, b, fuzzy)
     except RuntimeError:
-        raise RuntimeError(f"the hub's boolean {name} failed") from None
+        raise KernelError(f"the hub's boolean {name} failed") from None
 
 
-def footprint(blade_out, n=400):
+def footprint(blade_out, n=400, hub=None):
     """Points (mm) of the blade's footprint on the hub: the boundary of the faces the hub's surface left on
-    the blade cut by it (the hub's analytic faces, not the blade's B-spline ones)."""
+    the blade cut by it: the hub's analytic faces, not the blade's B-spline ones; with hub (a blade cut by a
+    hub of NURBS surfaces, every face a B-spline) the faces whose edges all lie on the hub's surface."""
     CK = _ck()
     import vehicle_cad as VC
-    faces = [f for f in VC._shapes(blade_out, "FACE") if CK.surface_kind(f) != "bspline"]
+    faces = VC._shapes(blade_out, "FACE")
+    if hub is None:
+        faces = [f for f in faces if CK.surface_kind(f) != "bspline"]
+    else:
+        edges = [np.vstack([CK.edge_points(e, 60) for e in VC._shapes(f, "EDGE")]) for f in faces]
+        faces = [f for f, q in zip(faces, edges)
+                 if np.abs(np.hypot(q[:, 1], q[:, 2]) - hub.radius(q[:, 0])).max() < FOOT_ON_MM]
     if not faces:
         raise RuntimeError("the blade cut by the hub has no face on the hub: does its root reach into the hub?")
     return np.vstack([CK.edge_points(e, n) for f in faces for e in VC._shapes(f, "EDGE")])
@@ -271,9 +287,19 @@ def propeller_solid(blade, hub, n_blades, k=None):
     blade solid fused with the hub) or the periodic k/Z sector (the blade cut by the hub, its footprint's
     mid-line the centre curve p_h, the hub within the wedge of sector_wedge, the k blades turned 2 pi j / Z
     towards larger theta, all fused). blade: vehicle_cad.blade_solid's solid, its root ring inside the hub
-    (or on the cylinder's surface; RuntimeError when it is not: root_outside; and when the hub's cut of the
-    blade leaves anything of it inside the hub: _cut_blade). Returns (solid, info): info has the footprint's
-    clearance from the sector's edges (deg) and the number of faces."""
+    (or on the cylinder's surface; RuntimeError when it is not: root_outside). Returns (solid, info): info has
+    the footprint's clearance from the sector's edges (deg), and for a sector seam_turn_deg and, when it was
+    needed, hub_surfaces 'nurbs' with kernel_note.
+
+    A conic hub's sector has the same faces in every design (4 Dec 2026: a mesh script counts on them): the
+    hub's seam, where its surfaces of revolution start and end, is turned out of the wedge when it lies inside
+    it (the cone would come out in two faces; seam_turn_deg: by how much, 0 for the hub as it is), and one
+    blade on it has its ten faces in SECTOR_FACES' order whatever order the booleans left them in (in_order;
+    faces_in_order: True, or False when they could not be told apart). A cylinder hub's solid sector, the
+    Vehicle CAD's part, is left as the booleans give it (a campaign meshes its DRDC surfaces, X_CAD_new's).
+    A conic hub's cut of the blade is checked (_cut_blade); when OpenCascade gets it, or the fuse, wrong
+    (KernelError), the sector is built again with the hub as NURBS surfaces: the same solid, the hub's faces
+    B-splines (hub_surfaces 'nurbs'; kernel_note: what failed)."""
     import vehicle_cad as VC
     Z = int(n_blades)
     k = Z if k is None else int(k)
@@ -287,23 +313,165 @@ def propeller_solid(blade, hub, n_blades, k=None):
     turns = [VC.transformed(blade, VC.turn_x(-2.0 * np.pi * j / Z), np.zeros(3)) for j in range(k)]  # towards
     if k == Z:
         return _one_solid(VC.fuse([solid_hub] + turns), "the propeller"), {"blades": Z}
+    try:
+        return _sector(blade, hub, solid_hub, Z, k)
+    except KernelError as exc:
+        if hub.cylinder:                                      # its ring lies on the hub: no cut to get wrong
+            raise
+        try:
+            solid, info = _sector(blade, hub, solid_hub, Z, k, nurbs=True)
+        except KernelError as again:
+            raise KernelError(f"{exc}; and with the hub as NURBS surfaces: {again}") from None
+        return solid, dict(info, hub_surfaces="nurbs", kernel_note=str(exc))
+
+
+def _sector(blade, hub, solid_hub, Z, k, nurbs=False):
+    """propeller_solid's periodic k/Z sector on the hub solid (nurbs: the hub's surfaces converted to
+    B-splines first, cad_kernel.nurbs): (solid, info)."""
     import hub_new
-    blade_out = _cut_blade(blade, solid_hub, hub) if not hub.cylinder else blade
-    fp = footprint(blade_out) if not hub.cylinder else _root_ring(blade)
-    th_fp = np.arctan2(fp[:, 1], fp[:, 2])
-    th_ref = float(np.arctan2(np.sin(th_fp).mean(), np.cos(th_fp).mean()))
-    p_h = hub_new._centred_centre_curve(fp, th_ref, hub.x_base, hub.x_tip)[0]
-    rel = np.arctan2(np.sin(th_fp - th_ref), np.cos(th_fp - th_ref)) - p_h(fp[:, 0])
-    gap = float(np.degrees(np.pi / Z - np.abs(rel).max()))
+    import vehicle_cad as VC
+    CK = _ck()
+
+    def cut(turn):                      # the hub (its seam turned by turn), the blade outside it, its footprint
+        shape = solid_hub if not turn else VC.transformed(solid_hub, VC.turn_x(turn), np.zeros(3))
+        shape = CK.nurbs(shape) if nurbs else shape
+        out = blade if hub.cylinder else _cut_blade(blade, shape, hub)
+        fp = _root_ring(blade) if hub.cylinder else footprint(out, hub=hub if nurbs else None)
+        th_fp = np.arctan2(fp[:, 1], fp[:, 2])
+        th_ref = float(np.arctan2(np.sin(th_fp).mean(), np.cos(th_fp).mean()))
+        p_h = hub_new._centred_centre_curve(fp, th_ref, hub.x_base, hub.x_tip)[0]
+        rel = np.arctan2(np.sin(th_fp - th_ref), np.cos(th_fp - th_ref)) - p_h(fp[:, 0])
+        return shape, out, th_ref, p_h, float(np.degrees(np.pi / Z - np.abs(rel).max()))
+
+    shape, blade_out, th_ref, p_h, gap = cut(0.0)
+    turn = 0.0 if hub.cylinder else seam_turn(seam_angle(solid_hub), p_h, th_ref, hub.x_base, hub.x_tip, Z, k)
+    if turn:                            # the seam lies in the wedge: the hub turned about its axis, cut again
+        shape, blade_out, th_ref, p_h, gap = cut(turn)
     if gap < hub_new.FOOT_MARGIN_DEG:
         raise RuntimeError(f"the blade's footprint on the hub clears its sector's edges by {gap:.2f} deg only "
                            f"(at least {hub_new.FOOT_MARGIN_DEG:g} deg): with {Z} blades they overlap at the root")
     pad = SECTOR_PAD * hub.height
     wedge = sector_wedge(p_h, th_ref, hub.x_base - pad, hub.x_tip + pad, SECTOR_OUT * hub.r_max, Z, k)
-    hub_sector = _boolean("Common", solid_hub, wedge)
+    hub_sector = _boolean("Common", shape, wedge)
     parts = [VC.transformed(blade_out, VC.turn_x(-2.0 * np.pi * j / Z), np.zeros(3)) for j in range(k)]  # larger
     solid = _one_solid(VC.fuse([hub_sector] + parts), f"the {k}/{Z} sector")
-    return solid, {"footprint_gap_deg": gap, "blades": k, "theta_ref_deg": float(np.degrees(th_ref))}
+    info = {"footprint_gap_deg": gap, "blades": k, "theta_ref_deg": float(np.degrees(th_ref)),
+            "seam_turn_deg": float(np.degrees(turn))}
+    if k == 1 and not hub.cylinder:     # the faces in SECTOR_FACES' order, whatever order the booleans left them in
+        solid, info["faces_in_order"] = in_order(solid, hub, th_ref, p_h)
+    return solid, info
+
+
+def sector_faces(solid, hub, th_ref, p_h):
+    """The faces of one blade on its 1/Z of a conic hub, by what each is: {name: face} over SECTOR_FACES, or
+    None when the solid is not these ten faces, one of each. The hub's: base (its base plane), cone, nose, and
+    the sector's two periodic sides (side_lo at the smaller angle, p_h - pi/Z). The blade's five (the DRDC
+    surfaces): tip (the one that starts highest), the two sides (their mean outward normal is the most axial:
+    face_down looks downstream, +x, face_up upstream) and the two that wrap the edges (edge_le the one
+    upstream, where the leading edge is, edge_te the other)."""
+    import vehicle_cad as VC
+    CK = _ck()
+    tol, out, blades = 0.05, {}, []
+    for f in VC._shapes(solid, "FACE"):
+        q = np.vstack([CK.edge_points(e, 40) for e in VC._shapes(f, "EDGE")])
+        r = np.hypot(q[:, 1], q[:, 2])
+        on = np.abs(r - hub.radius(np.clip(q[:, 0], hub.x_base + 1e-6, hub.x_tip - 1e-6)))
+        if np.abs(q[:, 0] - hub.x_base).max() < tol:
+            name = "base"
+        elif on.max() < tol:
+            name = "nose" if q[:, 0].min() > hub.x_tangent - tol else "cone"
+        elif (r - hub.radius(np.clip(q[:, 0], hub.x_base + 1e-6, hub.x_tip - 1e-6))).max() < tol:
+            off = r > 1e-3 * hub.r_max                                # a side: inside the hub, off its surface
+            rel = np.arctan2(q[off, 1], q[off, 2]) - th_ref - p_h(np.clip(q[off, 0], p_h.x[0], p_h.x[-1]))
+            name = "side_lo" if np.arctan2(np.sin(rel), np.cos(rel)).mean() < 0.0 else "side_hi"
+        else:
+            blades.append((f, q, r))
+            continue
+        if name in out:
+            return None
+        out[name] = f
+    if len(blades) != 5:
+        return None
+    top = int(np.argmax([r.min() for _, _, r in blades]))
+    out["tip"] = blades.pop(top)[0]
+
+    def axial(face):                    # the axial part of the face's mean outward normal, on coarse triangles
+        copy = CK.transformed(face, np.eye(3), np.zeros(3))           # of a copy: triangles left on the solid's
+        v, t = CK.tessellate(copy, 0.02 * hub.r_max, 0.8)             # own faces crash the IGES writer later
+        n = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+        return float(n[:, 0].sum() / max(np.linalg.norm(n, axis=1).sum(), 1e-30))
+
+    nx = [axial(f) for f, _, _ in blades]
+    sides = sorted(range(4), key=lambda i: -abs(nx[i]))[:2]
+    if nx[sides[0]] * nx[sides[1]] >= 0.0:
+        return None                                                   # the two sides must look opposite ways
+    wraps = [i for i in range(4) if i not in sides]
+    out["face_down"], out["face_up"] = (blades[i][0] for i in sorted(sides, key=lambda i: -nx[i]))
+    r_lo = max(blades[i][2].min() for i in wraps)                     # the radii both edge faces cover
+    r_hi = min(blades[i][2].max() for i in wraps)
+    both = [(blades[i][2] > r_lo + 0.25 * (r_hi - r_lo)) & (blades[i][2] < r_hi) for i in wraps]
+    if not (both[0].any() and both[1].any()):
+        return None
+    xm = [blades[i][1][m, 0].mean() for i, m in zip(wraps, both)]
+    if not abs(xm[0] - xm[1]) > 1e-4 * hub.r_max:
+        return None
+    out["edge_le"], out["edge_te"] = (blades[i][0] for i in (wraps if xm[0] < xm[1] else wraps[::-1]))
+    return out if set(out) == set(SECTOR_FACES) else None
+
+
+def in_order(solid, hub, th_ref, p_h):
+    """(solid, True): the sector with its faces in SECTOR_FACES' order (a mesh script counts on the faces'
+    number and order): the solid itself when they are in it already, else made again around the same faces
+    (cad_kernel.reordered). (solid, False) when its faces cannot be told (sector_faces: not these ten), or
+    the solid made again is not valid: then it stays as the booleans left it."""
+    import vehicle_cad as VC
+    CK = _ck()
+    try:
+        named = sector_faces(solid, hub, th_ref, p_h)
+    except (RuntimeError, ValueError):
+        named = None
+    if named is None:
+        return solid, False
+    want = [named[n] for n in SECTOR_FACES]
+    if all(CK.is_same(a, b) for a, b in zip(VC._shapes(solid, "FACE"), want)):
+        return solid, True
+    again = CK.reordered(solid, want)
+    return (again, True) if CK.is_valid(again) else (solid, False)
+
+
+def seam_angle(solid_hub):
+    """The angle theta = atan2(y, z) (rad) of a hub solid's seam, the half-plane in which its surfaces of
+    revolution start and end: that of its edges that run along the hub, not round it (hub_solid's cone: its
+    profile's plane, 90 deg; the cylinder: 0)."""
+    import vehicle_cad as VC
+    for e in VC._shapes(solid_hub, "EDGE"):
+        pts = _ck().edge_points(e, 9)
+        r = np.hypot(pts[:, 1], pts[:, 2])
+        off = r > 1e-6 * max(float(r.max()), 1e-12)           # the points off the axis
+        if off.sum() > 1:
+            th = np.unwrap(np.arctan2(pts[off, 1], pts[off, 2]))
+            if np.ptp(th) < 1e-9:
+                return float(th[0])
+    raise RuntimeError("the hub solid has no edge along it: no seam found")
+
+
+def seam_turn(seam, p_h, th_ref, x_lo, x_hi, n_blades, k=1, clear_deg=SEAM_CLEAR_DEG):
+    """The turn about x (rad; vehicle_cad.turn_x's angle, which takes theta to theta - turn) that takes a hub's
+    seam, at the angle seam, out of the k/Z sector's wedge (sector_wedge: theta within th_ref + p_h(x) - pi/Z
+    .. th_ref + p_h(x) + (2k - 1) pi/Z along the hub, x_lo .. x_hi). 0.0 when the seam is outside the wedge
+    already (the hub stays as it is), or when the wedge winds all the way round the hub (no place for the
+    seam); else the turn that puts the seam opposite the middle of the angles the wedge covers."""
+    x = np.linspace(x_lo, x_hi, 401)
+    ph = np.asarray(p_h(np.clip(x, p_h.x[0], p_h.x[-1])), dtype=float)
+    lo, hi = float(ph.min()) - np.pi / n_blades, float(ph.max()) + (2 * k - 1) * np.pi / n_blades
+    clear = np.radians(clear_deg)
+    if hi - lo + 2.0 * clear >= 2.0 * np.pi:
+        return 0.0
+    mid = 0.5 * (lo + hi)
+    rel = (seam - th_ref - mid + np.pi) % (2.0 * np.pi) - np.pi       # the seam from the wedge's middle
+    if abs(rel) > 0.5 * (hi - lo) + clear:
+        return 0.0
+    return float(rel - np.pi)
 
 
 def root_outside(blade, hub, n=400):
@@ -328,14 +496,15 @@ def _cut_blade(blade, solid_hub, hub):
     """The blade outside a conic hub: the blade solid cut by the hub, and the cut checked (4 Dec 2026): one
     solid with nothing of it left inside the hub. OpenCascade can split the blade at the hub's surface and keep
     both parts (seen on a root deep inside a cone: the cut came back as the whole blade in two solids); that is
-    no cut, and a sector built on it would carry the blade's end inside the hub: RuntimeError."""
+    no cut, and a sector built on it would carry the blade's end inside the hub: KernelError (propeller_solid
+    then cuts with the hub as NURBS surfaces, which that sample's cut came out right with)."""
     import vehicle_cad as VC
     out = _boolean("Cut", blade, solid_hub)
     n, deep = len(VC._shapes(out, "SOLID")), inside_hub(out, hub)
     if n != 1 or deep > CUT_IN_MM:
-        raise RuntimeError(f"the hub did not cut the blade at its root: the cut left {n} solid{'' if n == 1 else 's'} "
-                           f"reaching {max(deep, 0.0):.1f} mm inside the hub (OpenCascade's boolean failed on this "
-                           f"shape)")
+        raise KernelError(f"the hub did not cut the blade at its root: the cut left {n} solid{'' if n == 1 else 's'} "
+                          f"reaching {max(deep, 0.0):.1f} mm inside the hub (OpenCascade's boolean failed on this "
+                          f"shape)")
     return out
 
 
@@ -344,7 +513,7 @@ def _one_solid(shape, what):
     import vehicle_cad as VC
     n = len(VC._shapes(shape, "SOLID"))
     if n != 1:
-        raise RuntimeError(f"{what} came out as {n} solids, not one: the blades and the hub did not fuse")
+        raise KernelError(f"{what} came out as {n} solids, not one: the blades and the hub did not fuse")
     return shape
 
 

@@ -34,6 +34,8 @@ A later round: the infill code's table is read and its sample files written; a r
 reported and still written (the CAD step rejects it). So is a row of a round-0 table kept from an earlier run.
 Nothing is overwritten: a round keeps its table and its sample files, and only the missing ones are written, so
 the script can be run again. The set-up must stay as it is during a campaign: design_space.dat is checked against it.
+A sample file that is there already must be its table's row of this set-up: one left from another table or
+set-up stops the script (it would be built in the place of this round's design).
 """
 
 from __future__ import annotations
@@ -109,8 +111,21 @@ def setup_of(path):
 
 
 def write_samples(space, rows, x, r, folder):
-    """The sample files of a round's designs (the missing ones); returns how many were written."""
-    tag, written = round_tag(r), 0
+    """The sample files of a round's designs (the missing ones); returns how many were written. A sample file
+    that is there already must be the table's row of this set-up: SystemExit when one is not (a folder left
+    from another table or set-up: nothing is overwritten, and its files would be built in the place of this
+    round's designs)."""
+    tag, written, wrong = round_tag(r), 0, []
+    for row, xi in zip(rows, x):
+        path = Path(folder) / f"sample_{case_id(r, row)}.txt"
+        why = space.mismatch(path, xi) if path.exists() else ""
+        if why:
+            wrong.append(f"{path.name}: {why}")
+    if wrong:
+        raise SystemExit(f"sample files that are not the designs of {tag}_control_points.txt and "
+                         f"{os.path.basename(space.setup)}: {len(wrong)} in {folder} (" + "; ".join(wrong[:3])
+                         + ("; ..." if len(wrong) > 3 else "") + "). They are left from another table or set-up "
+                         "and nothing is overwritten: move or delete that folder, then run this again")
     for row, xi in zip(rows, x):
         case = case_id(r, row)
         path = Path(folder) / f"sample_{case}.txt"

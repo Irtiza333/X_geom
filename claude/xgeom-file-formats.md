@@ -616,8 +616,9 @@ campaign's steps and files follow the Prop_hull pipeline (`pipeline_config.py`: 
   0. The settings are at the top of `Initial_sampling.py` (N_SAMPLES, LHS_SEED, LHS_OPTIMIZATION, OVERSAMPLE,
   FIGURES).
 - The root on its body (4 Dec 2026, the user: a root section not completely on or inside the hub or the hull
-  must never pass). A blade: `blade_modify.root_on_hub`, on the surface the CAD is made from (not on para.py's
-  points, whose root section is built at skew 0): the hub must reach beyond the root at both ends; into a
+  must never pass). A blade: `blade_modify.root_on_hub`, on the surface the CAD is made from (para.py's
+  points had the root section at skew 0 whatever its skew was; since 4 Dec 2026, later, they have it at its
+  own): the hub must reach beyond the root at both ends; into a
   conic hub the blade runs below its root by the least depth that puts the whole section it ends on inside the
   hub (the margin: 2 % of the span, at least 5 mm), chord, thickness and pitch positive down to it; the blade
   leaves the hub through its surface, once; its footprint stays inside its own 360/Z sector (the blades'
@@ -636,8 +637,29 @@ campaign's steps and files follow the Prop_hull pipeline (`pipeline_config.py`: 
   timeout (2000 s), `--workers` at a time. A sample that cannot be built, or a solid that is not valid, gets no
   CAD and the reason, and its case goes to the rejected list; it keeps no `<case>.step` or `<case>.iges` (an
   earlier build's are removed too), so the CAD files in a round's folder are the accepted designs'. A case in
-  the accepted list is skipped on a second run, unless its CAD was built under older design checks
-  (`xgeom_headless.CHECKS`, kept in `<case>_cad.json`; 2 since 4 Dec 2026): it is then checked and built again.
+  the accepted list is skipped on a second run when its `<case>_cad.json` says that its CAD is the CAD of its
+  sample file and set-up file as they are now (`source_md5`, `setup_md5`), built under the design checks of
+  now (`checks`: `xgeom_headless.CHECKS`, 3 since 4 Dec 2026); else it is checked and built again.
+- One campaign's files only (4 Dec 2026: a round was built from the sample files of the table of before, and
+  its lists gave each CAD the new table's row). `Initial_sampling.py` writes only the sample files that are
+  missing; one that is there must be its table's row of the campaign's set-up (`xgeom_space.Space.mismatch`:
+  the set-up file it names, its variables, its values to the files' figures), else the script stops and
+  names it, and nothing is overwritten. `xgeom_headless.py --round` stops before it builds when a sample file
+  is not its table's row, or the table has no row for it, and takes a row with no sample file off the lists.
+  A table or a set-up drawn again therefore needs the round's `samples/<tag>` folder moved or deleted first;
+  the CADs in `geometry/<tag>` are then built again.
+- The same faces in every design (4 Dec 2026, the user: the face count must be the same for a mesh script to
+  work). One blade on 1/Z of a conic hub is 10 faces, in this order in the STEP and the IGES
+  (`prop_hub.SECTOR_FACES`): the hub's base plane, its cone, the sector's side at the smaller angle, the other
+  side, the nose, then the blade's five: the side that looks downstream, the face round the leading edge, the
+  side that looks upstream, the face round the trailing edge, the tip. The hub's seam (where its surface of
+  revolution starts and ends) is turned out of the sector when it lies in it, so the cone is one face
+  (`prop_hub.seam_turn`), and the faces are put in that order when the booleans left them in another
+  (`prop_hub.in_order`, `cad_kernel.reordered`). When OpenCascade gets the blade's cut by the cone wrong
+  the sector is built with the hub as NURBS surfaces: the same faces, the hub's as B-splines in the STEP (the
+  IGES holds every face as a trimmed B-spline surface in any case). `<case>_cad.json` has `faces`, the number
+  in the STEP, and a round ends by saying what its accepted CADs have: `every CAD has 10 faces`, or the
+  numbers and the cases that differ.
 - Not yet: several components in one run (the assembly); the infill code and the mesh, `.def` and training
   steps of Prop_hull, which still take their variables from `blade_design.py`; limits a set-up file cannot
   state (Prop_hull's blade mass and inertia within 2 % and its hub-end margin).
@@ -906,3 +928,16 @@ hub, the blades' roots overlapping on it). `xgeom_vehicle.assemble`'s `info` gai
 `prop_hub.root_outside` and `inside_hub`; `propeller_solid` and `vehicle_cad.run_vehicle` raise RuntimeError
 for a root off its body. `xgeom_headless.CHECKS`, and `checks` in `<case>_cad.json`. No file key is new or
 changed.
+
+4 Dec 2026, later: the same faces in every sector, the retry with the hub as NURBS, and para.py's root at
+its own skew (Optimization workflow, above). For the web app: additive. `cad_kernel.reordered(solid,
+faces)` is new: a solid made again around its own faces in another order (the browser's kernel needs it
+for a conic hub's sector). `prop_hub`: `KernelError` (a RuntimeError; what `propeller_solid` raises for a
+boolean that failed), `SECTOR_FACES`, `seam_angle`, `seam_turn`, `sector_faces`, `in_order`, `footprint(...,
+hub=None)`; `propeller_solid`'s info gains `seam_turn_deg`, `faces_in_order` and, when the retry ran,
+`hub_surfaces` (`'nurbs'`) and `kernel_note`. `para.py` no longer sets the root station's skew to 0: a blade
+whose root row has skew gets its root section's points at that skew (the points file, the 3D sections, the
+clearance check); the MSc blade's root section moves by 1.3 mm, nothing else. `xgeom_headless.CHECKS` is 3;
+`<case>_cad.json` has `faces`, `source_md5` and `setup_md5`; `xgeom_headless.faces_report`;
+`xgeom_space.Space.mismatch(path, x)`, `same_file`, `SAME`. A sample file that is not its table's row stops
+`Initial_sampling.py` and `xgeom_headless.py --round` (SystemExit). No file key is new or changed.

@@ -44,8 +44,8 @@ How (per blade, the one --blade picks, the first found by default):
             to <case>_section_tables.dat (section_tables: bb2_build.py's
             per-radius shapes)
   skew      theta_root - theta of the reference point half the chord c' from
-            the LE on the nose-tail line, deg (para.py puts the root's skew at
-            0: the root's reference point sets theta_root)
+            the LE on the nose-tail line, deg (the root row's skew is 0, the
+            skew's datum: the root's reference point sets theta_root)
   rake      the generator rake: x0 - x of the reference point - r skew
             tan(phi), over D, with x0 the generator line (--x0, mm in the
             file's frame along the axis; default the root's reference point, so
@@ -599,8 +599,9 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
         + (" (the root's reference point)" if x_ref0 == x0 else "") + f" ({time.time() - t0:.1f} s)")
 
     # the distributions; the rows at the root (where the faces start) and at r/R 1 continued from the three
-    # cuts nearest each (a quadratic per column); the root row's skew is 0 (para.py's convention), so the
-    # root's reference angle theta_ref is the row's
+    # cuts nearest each (a quadratic per column); the root row's skew is 0 (the skew's datum; para.py built
+    # its root section there whatever the file said until 4 Dec 2026), so the root's reference angle theta_ref
+    # is the row's
     r_mm = np.array([s["r"] for s in secs])
     rr = r_mm / R
     phi = np.array([s["phi"] for s in secs])

@@ -1356,6 +1356,88 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   test passes (273). In the Rudder folder: tool 83, relations 48, rudder_modify 150. `_cad_compare.py`: of the
   blade's cases only the cone hub's sector differs (its extension); `_cad_reference.py` gives the same seven
   rows, so reference/ stays as it is.
+- The same faces in every sector, a retry for OpenCascade's cut, and para.py's root at its own skew (4 Dec
+  2026, later; the user, on what the root checks had left: "What do you mean by 11 faces, and yes the face
+  count needs to be consistent for a mesh script to work"; the retry for his case 49: "yes add that"; para.py's
+  root at skew 0: "yes it should be made general, not fixed at 0").
+  - The faces. One blade on 1/Z of a conic hub is 10 faces: the hub's base plane, its cone, the sector's two
+    periodic sides, the nose and the blade's five. A surface of revolution has a seam, the line where it
+    starts and ends: hub_solid's cone has it in its profile's plane (theta 90 deg), the cylinder at 0. When
+    the seam lies inside the sector's wedge the boolean splits the cone there and the two parts stay two
+    faces: 11, in 3 of the user's 32 CADs (cases 7, 37, 47). `prop_hub.py`: seam_angle(solid_hub) and
+    seam_turn(seam, p_h, th_ref, x_lo, x_hi, Z, k): when the seam lies in the wedge (or within 0.5 deg of
+    it) the hub is turned about its axis so that the seam is opposite the middle of the angles the wedge
+    covers, and the blade is cut by the turned hub; otherwise the hub stays as it is, so every other CAD is
+    the bytes of before. A cylinder hub's solid sector (the Vehicle CAD's part) is left as built: it is not
+    what a campaign meshes (that is X_CAD_new's DRDC surfaces), and reference/ stays. info has seam_turn_deg.
+  - The faces' order. In 28 of his 32 CADs the ten faces come in one order; in case 22 (and in the build of
+    case 49 below) the booleans left the blade's five in another. SECTOR_FACES is the order: base, cone,
+    side_lo (the sector's side at the smaller angle), side_hi, nose, face_down (the blade's side that looks
+    downstream), edge_le (the face round the leading edge), face_up, edge_te, tip. sector_faces(solid, hub,
+    th_ref, p_h) names a sector's faces by what they are (where their edges lie; the blade's sides by their
+    mean outward normal, the two edge faces by which lies upstream, the tip by where it starts), in_order
+    makes the solid again around the same faces in that order when they are not in it (`cad_kernel.py`: new
+    reordered(solid, faces), also in the Rudder folder), so the STEP and the IGES list them so; a solid in
+    the order already is left as it is. info has faces_in_order (False: the faces could not be told apart
+    and stay as built; the build's message says it). One blade on a conic hub only.
+  - The retry. `prop_hub.KernelError` (a RuntimeError): a boolean that failed (_boolean), a cut that left
+    the blade inside the hub (_cut_blade), a fuse that is not one solid (_one_solid). propeller_solid then
+    builds a conic hub's sector again with the hub as NURBS surfaces (cad_kernel.nurbs; the footprint is
+    then found by where the faces lie: footprint(..., hub=)); info has hub_surfaces 'nurbs' and kernel_note,
+    and the blade's build says it in its report and message. Case 49: one valid solid, 10 faces, all
+    B-splines, the footprint 15.03 deg from the sector's edges (the design check: 15.06).
+  - `para.py`: the line that set the root station's skew to 0 is gone, so the XCAD points file and the
+    clearance check have the root where the blade surface, the CAD, has it. The MSc blade (root skew 0.24
+    deg): its root section moves by 1.3 mm, the other sections not at all, the clearance the same. The
+    user's 50 samples: the same 33 pass; the clearance changes in 12 of them (by up to 26 mm), its least
+    value stays 27.6 mm. X_geom's para.py is no longer Prop_hull's byte for byte. `blade_extraction.py`:
+    comments only (its root row at skew 0 is the skew's datum).
+  - `xgeom_headless.py`: CHECKS = 3; <case>_cad.json has faces, the number in the STEP; a round ends by
+    saying what its accepted CADs have (faces_report: "every CAD has 10 faces", or the numbers and the cases
+    that differ).
+  - One campaign's files only. The user had built his round again meanwhile, and it was not the round he
+    meant: he had drawn a new table from a new set-up, in a new data folder, while samples/initial still
+    held the sample files of the table of before. Initial_sampling.py writes only the sample files that are
+    missing, so it wrote none; the round built the old designs and its lists gave each CAD the new table's
+    row. Now a file left from another table or set-up stops the scripts: `xgeom_space.py`:
+    Space.mismatch(path, x), why a sample file is not the design x of the set-up (it names another set-up
+    file, other variables, other values: to SAME, the files' figures); `Initial_sampling.py` stops when a
+    sample file that is there is not its table's row of the campaign's set-up (it names the files; nothing
+    is overwritten); `xgeom_headless.py --round` stops before it builds when a sample file is not its
+    table's row, or the table has no row for it; an accepted case is skipped only when its <case>_cad.json
+    says its CAD is the CAD of the sample file and the set-up file as they are now (their md5, new in the
+    record: source_md5, setup_md5) under CHECKS, else it is checked and built again; a row of the lists
+    with no sample file is taken off.
+  The samples of his table of before, built again in the cloud through xgeom_headless.py: the seam's cases 7,
+  37 and 47 have ten faces (the solids of before within the volume integral's accuracy on them, 3e-5); case
+  22's faces are put in order; case 49 builds, with the hub as NURBS; cases 1 and 36 are the files of before.
+  In each the STEP and the IGES hold the ten faces in SECTOR_FACES' order. A first version named the blade's
+  sides on triangles of the solid's own faces: the IGES writer then crashed (a segmentation fault in
+  OpenCascade, in every such build); the triangles are made on a copy of the face.
+  On a copy of his folders as they stood, both scripts stop and name samples/initial; with that folder moved
+  away Initial_sampling.py writes the new table's 50 sample files (all 50 pass the design checks of now) and
+  the round checks and builds every case again.
+  Seen on the way, not changed: in 7 of 20 of his CADs looked at (cases 2, 7, 8, 11, 18, 26, 27) the tip face
+  could not be triangulated in 75 s (the others: seconds); they are the builds that take 170 to 890 s against
+  40 to 95 s, and their skew changes by 9 to 37 deg over the last tenth of the span (the fast ones: 0.6 to 8
+  deg). Valid solids all the same.
+  For the web app: additive. cad_kernel.reordered(solid, faces) is new (the browser's kernel needs it for a
+  conic hub's sector; the contract test notes it). prop_hub: KernelError, SECTOR_FACES, seam_angle,
+  seam_turn, sector_faces, in_order, footprint(..., hub=None); propeller_solid's info has seam_turn_deg,
+  faces_in_order and, when the retry ran, hub_surfaces and kernel_note; the errors it raised as RuntimeError
+  for a failed boolean are KernelError, a RuntimeError still. para.py: a blade whose
+  root row has skew gets its root section's points at that skew (the preview's sections, the points file).
+  xgeom_space: Space.mismatch, same_file, SAME. <case>_cad.json gains faces, source_md5 and setup_md5. No
+  key of a component or sample file is new or changed.
+  Tests: blade 89 (the hub's seam and the sector, para.py's root; 97 with --gui --cad: the seam in the sector,
+  the hub as NURBS when the cut is made to fail, the faces' order), workflow 27 (the faces of a round's CADs;
+  a sample file left from another table or set-up stops Initial_sampling and the round; an accepted CAD that
+  is not its sample's of now is built again; 28 with --cad), kernel 27 (reordered), hull 70 (71 with
+  --vehicle-cad), tool 84 with the window, wing 80, files 62, relations 137, rudder_modify 150, hull_modify
+  17; the contract test passes (273, and a note for cad_kernel.reordered). `_cad_compare.py`: the seven blade
+  and vehicle cases built again (the DRDC sector, the whole propeller, the cone hub's sector, the solid
+  sector, the trimmed blade, the vehicle's propeller, the vehicle with rudders and propeller) are the files
+  of before; `_cad_reference.py` gives the same seven rows, so reference/ stays as it is.
 
 ## Next steps
 
@@ -1372,12 +1454,11 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   rake fit poorly as 2 segments.
 - Propeller: the BB2 assembly (hull, bb2_prop.txt, stern planes) in the Vehicle tab. (A campaign's CAD is the
   set-up's own part since 3 Dec 2026, xgeom_headless.py: the cylinder hub's DRDC files or a conic hub's faces.)
-  The root (4 Dec 2026): para.py builds the root section at skew 0, so its points file and the clearance check
-  are off for a root with skew (the CAD and the root checks follow the surface); a conic hub's sector comes
-  out with its cone in two faces when the hub's seam falls inside the sector (3 of the 32 samples built: 11
-  faces in the place of 10): the seam turned away from the blade if a mesh script counts on the faces. A cut
-  of the blade by the cone that OpenCascade gets wrong (1 of 33) builds with the hub as NURBS: a retry, if it
-  turns out common on the desktop.
+  The first campaign's samples (4 Dec 2026): in about a third of them the tip face is very costly to
+  tessellate, and those are the ones that take 3 to 15 minutes to build (valid solids; the tip closure on
+  wild tip distributions: to be looked at in the viewer before meshing); several run 300 to 420 mm below the
+  500 mm root radius to reach the cone (the set-up's own blade: 82 mm), the blade there the distributions
+  continued linearly: a limit on that depth as a setting, if wanted.
 - Input files, steps 4 and 5: the assembly file in the Vehicle tab (Load and Save assembly), then a campaign on
   the assembly, several components in one run (claude/xgeom-file-formats.md).
 - Optimisation (the workflow of 3 Dec 2026): the infill code (Prop_hull's gp_infill_from_training_data.py) on

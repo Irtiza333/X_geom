@@ -443,6 +443,26 @@ def transformed(shape, m, t):
     return BRepBuilderAPI_Transform(shape, tr, True).Shape()
 
 
+def reordered(solid, faces):
+    """A solid made again around the same faces in another order: faces, each face of the solid once (as
+    shapes(solid, 'FACE') gives them, their orientations kept), in the order wanted. Nothing of the faces or
+    of the geometry changes; a STEP or IGES file written from the result lists the faces in that order (a
+    mesh script that counts on the faces' order). RuntimeError when faces are not the solid's own, each once."""
+    own = shapes(solid, "FACE")
+    if len(faces) != len(own) or any(sum(bool(f.IsSame(g)) for g in faces) != 1 for f in own):
+        raise RuntimeError("reordered: the faces given are not the solid's own, each once")
+    builder = _occ("BRep", "BRep_Builder")()
+    shell = _occ("TopoDS", "TopoDS_Shell")()
+    builder.MakeShell(shell)
+    for f in faces:
+        builder.Add(shell, f)
+    shell.Closed(True)
+    out = _occ("TopoDS", "TopoDS_Solid")()
+    builder.MakeSolid(out)
+    builder.Add(out, shell)
+    return out
+
+
 def nurbs(shape):
     """A copy of the shape with every face's surface and every edge's curve converted to a B-spline
     (BRepBuilderAPI_NurbsConvert): planes, cylinders, cones and spheres bounded to the faces' extent."""

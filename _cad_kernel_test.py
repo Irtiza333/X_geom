@@ -152,6 +152,26 @@ def test_kernel(tmp):
     check("fuse_all, unify: three boxes in a row, 15 x 10 x 10; the split faces merged back into 6",
           [CK.volume(union), CK.count_faces(union) > 6, CK.volume(one), CK.count_faces(one), CK.is_valid(one)],
           [1500.0, 1, 1500.0, 6, 1], 1e-6)
+    cyl3 = CK.cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 2.0, 10.0)
+    f3 = CK.faces(cyl3)
+    turned = CK.reordered(cyl3, [f3[2], f3[0], f3[1]])
+    back3 = CK.read_step(CK.write_step(turned, os.path.join(tmp, "turned.step")))
+
+    def refused(fn, *args):
+        try:
+            fn(*args)
+            return 0
+        except RuntimeError:
+            return 1
+    check("reordered: the cylinder's three faces in another order (plane, cylinder, plane): the same solid (valid, "
+          "its volume), the faces in that order in the solid and in its STEP file read back; faces that are not "
+          "the solid's own, each once, refused",
+          [[CK.surface_kind(f) for f in CK.faces(turned)] == ["plane", "cylinder", "plane"],
+           all(CK.is_same(a, b) for a, b in zip(CK.faces(turned), [f3[2], f3[0], f3[1]])), CK.is_valid(turned),
+           CK.volume(turned) / (40.0 * np.pi), len(CK.shapes(turned, "SOLID")),
+           [CK.surface_kind(f) for f in CK.faces(back3)] == ["plane", "cylinder", "plane"],
+           refused(CK.reordered, cyl3, [f3[0], f3[0], f3[1]]), refused(CK.reordered, cyl3, f3[:2])],
+          [1, 1, 1, 1, 1, 1, 1, 1], 1e-6)
     conv = CK.nurbs(CK.cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 2.0, 10.0))
     v_c, a_c = CK.mass_properties(conv)
     check("nurbs: the cylinder of radius 2, 10 long, its three faces B-splines (rational, exact), its volume and "

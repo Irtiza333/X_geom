@@ -1431,10 +1431,10 @@ def section_at(surf, r, n=ROOT_POINTS):
 def root_extent(design, params, points=None, r=None, surf=None):
     """(x_lo, x_hi) of the blade's root section along the axis (m, the blade frame), or of its section at r/R r
     (below the root: the distributions continued linearly). Taken on the blade's surface (section_surface:
-    what the CAD is made from). Until 4 Dec 2026 it was para.py's root section, which para.py builds at skew 0
-    whatever the root's skew is, and below the root that extent scaled by the chord: a root with skew, or one
-    whose pitch, skew or rake change under it, was then judged where it is not. points: not used (kept for the
-    callers of before)."""
+    what the CAD is made from). Until 4 Dec 2026 it was para.py's root section, which para.py then built at
+    skew 0 whatever the root's skew was, and below the root that extent scaled by the chord: a root with skew,
+    or one whose pitch, skew or rake change under it, was then judged where it is not. points: not used (kept
+    for the callers of before)."""
     surf = section_surface(design, params) if surf is None else surf
     x = section_at(surf, design.r0 if r is None else r)[:, 0]
     return float(x.min()), float(x.max())

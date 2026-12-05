@@ -49,6 +49,28 @@ def refused(fn, *args, **kw):
         return 1
 
 
+def stop_text(fn, *args, **kw):
+    """What fn(...) says as it stops (its SystemExit's text; '' when it does not stop)."""
+    try:
+        fn(*args, **kw)
+        return ""
+    except SystemExit as exc:
+        return str(exc)
+
+
+def set_row(paths, case, name, value):
+    """A round-0 table's row changed in one variable and its sample file removed, for Initial_sampling to write
+    again from the table: a table whose row cannot be built, as the infill code's can be."""
+    with open(paths["control_points"]) as fh:
+        lines = fh.read().split("\n")
+    row = lines[1 + case].split()
+    row[lines[0].split().index(name)] = f"{value:.10g}"
+    lines[1 + case] = " ".join(row)
+    with open(paths["control_points"], "w") as fh:
+        fh.write("\n".join(lines))
+    os.remove(os.path.join(paths["samples_dir"], f"sample_{case}.txt"))
+
+
 def quiet(fn, *args, **kw):
     """fn(...) with what it prints kept: (its result, the text)."""
     buf = io.StringIO()
@@ -231,6 +253,31 @@ def test_sampling(tmp):
           [open(paths["control_points"]).read() == before, "1 sample files written" in said, len(x_again),
            os.path.exists(os.path.join(paths["samples_dir"], "sample_5.txt")), np.abs(x_other - x).max(),
            np.abs(x_seed - x).max() > 0], [1, 1, 8, 1, 0, 1], 0)
+    s4 = os.path.join(paths["samples_dir"], "sample_4.txt")
+    with open(s4) as fh:
+        own = fh.read()
+    lines = own.split("\n")
+    k = [t.startswith("chord.v3 ") for t in lines].index(True)
+    another = "\n".join(lines[:k] + [f"chord.v3 {1.001 * float(lines[k].split()[1]):.12g}"] + lines[k + 1:])
+    elsewhere = own.replace(XF.read_sample(s4).setup, shutil.copy(FIN, os.path.join(tmp, "fin_of_before.txt")))
+    said = []
+    for text in (another, elsewhere):
+        with open(s4, "w") as fh:
+            fh.write(text)
+        said.append(stop_text(quiet, IS.run, FIN, 0, root))
+        with open(s4) as fh:
+            said.append(fh.read() == text)
+    with open(s4, "w") as fh:
+        fh.write(own)
+    check("a sample file left from another table or set-up (4 Dec 2026): the script stops and names it (its "
+          "values are another design's; its set-up is another file), nothing overwritten; Space.mismatch tells "
+          "a sample file from a design to the figures the files carry",
+          ["sample_4.txt: its values are another design's" in said[0] and "nothing is overwritten" in said[0], said[1],
+           "sample_4.txt: its set-up is" in said[2] and "fin_of_before.txt" in said[2], said[3],
+           sp.mismatch(s4, x[4]) == "", sp.mismatch(s4, x[4] * (1 + 1e-9)) == "",
+           sp.mismatch(s4, x[4] * 1.001) == sp.mismatch(s4, x[3]) == "its values are another design's",
+           sp.mismatch(s4, x[4][:-1]) == "its variables are not the set-up's free ones",
+           stop_text(quiet, IS.run, FIN, 0, root) == ""], [1, 1, 1, 1, 1, 1, 1, 1, 1], 0)
     setup, _ = blade_setup(tmp)
     root_b = os.path.join(tmp, "campaign_blade")
     (sb, xb, pb), said = quiet(IS.run, setup, 0, root_b, 6, 1)
@@ -307,6 +354,19 @@ def test_headless(tmp, root, root_b, cad):
            sorted(n for n in os.listdir(out) if not n.endswith(".json")) == ["sample_blade102.txt"],
            XH.run_one(FIN, HERE, timeout=0)["ok"], "replace it" in XH.run_one(FIN, HERE, timeout=0)["message"]],
           [0, 1, 1, 1, 1, 1, 0, 1], 0)
+    counted = os.path.join(tmp, "geometry_counted")                      # three CADs' records, one with a face more
+    os.makedirs(counted)
+    fins = {c: os.path.join(paths["samples_dir"], f"sample_{c}.txt") for c in (0, 1, 2, 3)}
+    for c, n in ((0, 10), (1, 10), (2, 11)):
+        with open(os.path.join(counted, f"sample_fin{c}_cad.json"), "w") as fh:
+            json.dump({"ok": True, "faces": n}, fh)
+    check("the faces of a round's CADs (faces_report; a mesh script counts on the same faces in every design): the "
+          "same number in each said so; one that differs named with its case; a record without a count (a CAD "
+          "of before) left out, and nothing said when none has one",
+          [XH.faces_report(counted, fins, [0, 1]) == "every CAD has 10 faces",
+           XH.faces_report(counted, fins, [0, 1, 2, 3])
+           == "the CADs do NOT all have the same faces: 10 in 2 of them; 11 in case 2",
+           XH.faces_report(counted, fins, [3]) == ""], [1, 1, 1], 0)
     if not CK.available():
         res = XH.run_one(s0, os.path.join(tmp, "geometry_none"), timeout=0)
         check("no OCCT binding here: the design's set-up file written, no CAD and the message says why",
@@ -322,59 +382,85 @@ def test_headless(tmp, root, root_b, cad):
     v_h, v_t = (CK.mass_properties(CK.read_step(p))[0] for p in (res["files"]["step"], step))
     sp, x0, _ = XS.load_sample(s0)
     check("a fin sample built in this process: sample_fin0.step and .iges (--iges), its set-up file (the sample's "
-          "vector), the outcome; the same solid as the design tool's CAD of that set-up",
-          [res["ok"], os.path.basename(res["files"]["step"]) == "sample_fin0.step",
+          "vector), the outcome with the CAD's number of faces; the same solid as the design tool's CAD of that "
+          "set-up",
+          [res["ok"], res["faces"] == 6, os.path.basename(res["files"]["step"]) == "sample_fin0.step",
            os.path.getsize(res["files"]["iges"]) > 1000, np.abs(XS.Space(res["files"]["setup"]).x0 - x0).max() < 1e-9,
            np.abs(np.array(res["vector"]) - x0).max(), v_h / v_t - 1.0, "solid valid" in res["message"]],
-          [1, 1, 1, 1, 0, 0, 1], 1e-12)
+          [1, 1, 1, 1, 1, 0, 0, 1], 1e-12)
     stopped = XH.run_one(s0, os.path.join(tmp, "geometry_timeout"), timeout=0.05)
     alone = XH.run_one(FIN, os.path.join(tmp, "geometry_original"), timeout=300)
     check("in a process of its own: stopped at the timeout (0.05 s: no CAD, 'timeout'); a set-up file by itself "
           "(fin.txt): fin.step",
           [stopped["ok"], "timeout" in stopped["message"], alone["ok"],
            os.path.basename(alone["files"].get("step", "")) == "fin.step"], [0, 1, 1, 1], 0)
-    with open(os.path.join(paths["samples_dir"], "sample_6.txt")) as fh:  # a design that cannot be built
-        text = fh.read().split("\n")
-    with open(os.path.join(paths["samples_dir"], "sample_6.txt"), "w") as fh:
-        fh.write("\n".join("chord.v3  -40" if t.startswith("chord.v3 ") else t for t in text))
+    set_row(paths, 6, "chord.v3", -40.0)                                  # a design that cannot be built
+    quiet(IS.run, FIN, 0, root)
     done, said = quiet(XH.run_round, 0, root, False, 300, 4)
     table = np.loadtxt(paths["control_points"], skiprows=1)
     acc, rej = np.loadtxt(paths["cad_accepted"], ndmin=2), np.loadtxt(paths["cad_rejected"], ndmin=2)
     again, said2 = quiet(XH.run_round, 0, root, False, 300, 2)
     geo = set(os.listdir(paths["geometry_dir"]))
     check("a campaign round (--round 0, 4 at a time): the CAD of 7 of the 8 samples in geometry/initial, the "
-          "accepted list (case, the table's row) and the rejected one (case 6); run again: the 7 skipped, case "
-          "6 tried again",
+          "accepted list (case, the table's row) and the rejected one (case 6); the round says its CADs' faces "
+          "(6 in each); run again: the 7 skipped, case 6 tried again",
           [len(done), sum(r["ok"] for r in done), acc[:, 0].tolist() == [0, 1, 2, 3, 4, 5, 7],
            np.abs(acc[:, 1:] - table[[0, 1, 2, 3, 4, 5, 7]]).max(), rej[:, 0].tolist() == [6],
            np.abs(rej[0, 1:] - table[6]).max(), {"sample_fin0.step", "sample_fin7.step", "sample_fin0.txt"} <= geo,
-           "sample_fin6.step" in geo, len(again), "7 with CAD already" in said2],
-          [8, 7, 1, 0, 1, 0, 1, 0, 1, 1], 0)
-    for case, line in ((3, None), (5, "chord.v3  -40")):                 # two CADs of before the checks of now,
+           "sample_fin6.step" in geo, "every CAD has 6 faces" in said, len(again), "7 with CAD already" in said2],
+          [8, 7, 1, 0, 1, 0, 1, 0, 1, 1, 1], 0)
+    for case, change in ((3, "checks"), (5, "checks"), (1, "source_md5"), (2, "setup_md5")):
         record = os.path.join(paths["geometry_dir"], f"sample_fin{case}_cad.json")
-        with open(record) as fh:
-            rec = json.load(fh)
-        del rec["checks"]
+        with open(record) as fh:                              # accepted CADs that are not their samples' of now:
+            rec = json.load(fh)                               # 3 and 5 of before the checks of now, 1 built from
+        if change == "checks":                                # another sample file, 2 from another set-up
+            del rec["checks"]
+        else:
+            rec[change] = "0" * 32
         with open(record, "w") as fh:
             json.dump(rec, fh)
-        if line:                                                         # the second of a design those refuse
-            sample = os.path.join(paths["samples_dir"], f"sample_{case}.txt")
-            with open(sample) as fh:
-                text = fh.read().split("\n")
-            with open(sample, "w") as fh:
-                fh.write("\n".join(line if t.startswith(line.split()[0] + " ") else t for t in text))
+    set_row(paths, 5, "chord.v3", -40.0)                      # and 5 a design the checks refuse
+    quiet(IS.run, FIN, 0, root)
+    with open(paths["cad_accepted"], "a") as fh:              # a row left from a longer table
+        fh.write("9 " + " ".join(f"{v:.10g}" for v in table[0]) + "\n")
     third, said3 = quiet(XH.run_round, 0, root, False, 300, 2)
     acc, rej = np.loadtxt(paths["cad_accepted"], ndmin=2), np.loadtxt(paths["cad_rejected"], ndmin=2)
     geo = set(os.listdir(paths["geometry_dir"]))
-    with open(os.path.join(paths["geometry_dir"], "sample_fin3_cad.json")) as fh:
-        rec = json.load(fh)
-    check("accepted cases built under older design checks (their <case>_cad.json without today's number): checked "
-          "and built again, said so; the one that is still a design keeps its CAD, the one the checks refuse goes "
-          "to the rejected list and its .step is removed",
-          ["2 accepted cases were built before the design checks of now" in said3 and "(cases 3, 5)" in said3,
-           sorted(r["case"] for r in third) == ["sample_fin3", "sample_fin5", "sample_fin6"],
-           acc[:, 0].tolist() == [0, 1, 2, 3, 4, 7], rej[:, 0].tolist() == [5, 6], rec["checks"] == XH.CHECKS,
-           "sample_fin3.step" in geo, "sample_fin5.step" in geo], [1, 1, 1, 1, 1, 1, 0], 0)
+    recs = []
+    for case in (1, 2, 3):
+        with open(os.path.join(paths["geometry_dir"], f"sample_fin{case}_cad.json")) as fh:
+            recs.append(json.load(fh))
+    check("accepted cases whose CAD is not their sample's of now (its <case>_cad.json: built under older design "
+          "checks, from another sample file, from another set-up): checked and built again, said so; those that are "
+          "still designs keep a CAD, the one the checks refuse goes to the rejected list and its .step is "
+          "removed; the others are skipped; a row of the lists with no sample file is taken off",
+          ["checked and built again, 4 of the accepted cases (1, 2, 3, 5)" in said3,
+           "taken off the lists, the cases with no sample file: 9\n" in said3,
+           sorted(r["case"] for r in third) == [f"sample_fin{c}" for c in (1, 2, 3, 5, 6)],
+           acc[:, 0].tolist() == [0, 1, 2, 3, 4, 7], rej[:, 0].tolist() == [5, 6],
+           all(r["checks"] == XH.CHECKS and r["setup_md5"] == XH._md5(FIN) for r in recs),
+           recs[0]["source_md5"] == XH._md5(os.path.join(paths["samples_dir"], "sample_1.txt")),
+           "sample_fin3.step" in geo, "sample_fin5.step" in geo], [1, 1, 1, 1, 1, 1, 1, 1, 0], 0)
+    s4 = os.path.join(paths["samples_dir"], "sample_4.txt")
+    with open(s4) as fh:
+        own = fh.read().split("\n")
+    k = [t.startswith("chord.v3 ") for t in own].index(True)
+    with open(s4, "w") as fh:                                 # a sample file left from another table
+        fh.write("\n".join(own[:k] + [f"chord.v3 {1.001 * float(own[k].split()[1]):.12g}"] + own[k + 1:]))
+    lists = [open(paths[n]).read() for n in ("cad_accepted", "cad_rejected")]
+    said4 = stop_text(quiet, XH.run_round, 0, root, False, 300, 2)
+    with open(s4, "w") as fh:
+        fh.write("\n".join(own))
+    s44 = shutil.copy(s4, os.path.join(paths["samples_dir"], "sample_44.txt"))
+    said5 = stop_text(quiet, XH.run_round, 0, root, False, 300, 2)
+    os.remove(s44)
+    check("a round with a sample file that is not its table's row (left from another table: its CAD would be "
+          "listed with the table's vector): the round stops before it builds, names the file and what to do; "
+          "so does one with a sample the table has no row for; the lists are left as they were",
+          ["initial_control_points.txt: 1 in " in said4 and "sample_4.txt: its values are another design's" in said4,
+           "run Initial_sampling.py again" in said4, "sample_44.txt: not a row of the table" in said5,
+           lists == [open(paths[n]).read() for n in ("cad_accepted", "cad_rejected")],
+           stop_text(quiet, XH.run_round, 0, root, False, 300, 2) == ""], [1, 1, 1, 1, 1], 0)
     if cad:
         res = XH.run_one(b0, os.path.join(tmp, "geometry_blade"), timeout=900)
         check("a blade sample (--cad): sample_blade0.iges, the DRDC surfaces with the hub sector, and .step",

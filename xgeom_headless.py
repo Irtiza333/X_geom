@@ -18,8 +18,12 @@ plots.
                             --root: the campaign folder): every sample of samples/<tag>/ into geometry/<tag>/,
                             and the lists Training_3d/<tag>_cad_accepted.txt and <tag>_cad_rejected.txt (a row
                             per case: the case number and its design vector), which the mesh step reads. A case
-                            already accepted is skipped, so it can be run again after a stop; one accepted under
-                            older design checks (CHECKS) is checked and built again
+                            already accepted is skipped, so it can be run again after a stop; one whose CAD
+                            was built under older design checks (CHECKS), or from another sample file or
+                            set-up than those of now, is checked and built again. A sample file that is
+                            not its table's row stops the round (files left from another table). At
+                            the end it says how many faces the accepted CADs have, and which cases differ (a
+                            mesh script counts on the same faces in every design)
 
 Written per design in --out (default: a folder 'cad' beside the file), the case named sample_<kind><case> for a
 sample (sample_blade12, the name the mesh script takes) and after the file for a set-up:
@@ -28,7 +32,8 @@ sample (sample_blade12, the name the mesh script takes) and after the file for a
                       faces: what its CAD button writes), for the others with --iges (the STEP converted, as the
                       tool's Save CAD)
     the component's other case files (the XCAD points, the design record)
-    <case>_cad.json   the outcome: ok, the message, the files, the seconds
+    <case>_cad.json   the outcome: ok, the message, the files, the CAD's number of faces, the seconds, and what
+                      it is the CAD of (the design vector; the md5 of the file given and of its set-up; CHECKS)
 A sample whose design cannot be built gets no CAD and the reason (xgeom_space.Space.problems: a relation that
 does not hold, dependent bounds that cross, a design its component refuses, blades that touch, a blade's root
 that is not completely on its hub); so does a solid that is not valid. A design that gets no CAD keeps none:
@@ -44,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib
 import json
 import os
@@ -60,9 +66,12 @@ ADAPTERS = {"blade": ("xgeom_blade", "BladeAdapter"), "hull": ("xgeom_hull", "Hu
             "fin": ("xgeom_wing", "FinAdapter"), "wing": ("xgeom_wing", "WingAdapter"),
             "bwb": ("xgeom_wing", "BwbAdapter")}        # a component file's kind -> its adapter (the tool's)
 TIMEOUT_S = 2000               # per design (Initial_sampling's CAD_TIMEOUT_S of the MSc pipeline)
-CHECKS = 2                     # the design checks a CAD was built under, in its <case>_cad.json: 2 since 4 Dec 2026
-                               # (a blade's root completely on its hub, and the root extension found on the
-                               # blade's surface). A round's accepted case of an older number is built again
+CHECKS = 3                     # the design checks and the CAD's make a CAD was built under, in its <case>_cad.json.
+                               # 2 (4 Dec 2026): a blade's root completely on its hub, the root extension found on
+                               # the blade's surface. 3 (4 Dec 2026, later): the same faces in every sector of a
+                               # conic hub (its seam out of it, the faces in one order), para.py's root at its own
+                               # skew (the clearance check, the points file). A round's accepted case of an older
+                               # number is checked and built again
 FIGURES = 10                   # the design vectors in the accepted and rejected lists (Initial_sampling.FIGURES)
 
 
@@ -96,7 +105,8 @@ def build(path, out_dir=None, setup=None, iges=False):
     out_dir = os.path.abspath(out_dir or os.path.join(os.path.dirname(path), "cad"))
     kind, case, setup = describe(path, setup)
     os.makedirs(out_dir, exist_ok=True)
-    out = {"case": case, "kind": kind, "source": path, "ok": False, "message": "", "files": {}, "checks": CHECKS}
+    out = {"case": case, "kind": kind, "source": path, "ok": False, "message": "", "files": {}, "checks": CHECKS,
+           "source_md5": _md5(path), "setup_md5": _md5(setup)}
     component = os.path.join(out_dir, f"{case}.txt")
 
     def done():
@@ -142,9 +152,20 @@ def build(path, out_dir=None, setup=None, iges=False):
             XL.save_cad(step, files["iges"], own if kind == "blade" else None)
         out["files"] = files
         out["ok"] = not res.get("error") and "NOT valid" not in out["message"]
+        import cad_kernel as CK
+        out["faces"] = CK.count_faces(CK.read_step(files["step"]))    # as a mesh script finds them in the file
     if os.path.exists(os.path.join(out_dir, f"{case}.txt")):
         out["files"]["setup"] = os.path.join(out_dir, f"{case}.txt")
     return done()
+
+
+def _md5(path):
+    """The md5 of a file's bytes ('' when it cannot be read)."""
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.md5(fh.read()).hexdigest()
+    except OSError:
+        return ""
 
 
 def _drop_cad(out_dir, case):
@@ -241,14 +262,63 @@ def _rows(path):
     return out
 
 
-def _checks(out_dir, sample):
-    """The design checks a sample's CAD in out_dir was built under (its <case>_cad.json's 'checks'; None: no
-    record, or one of before 4 Dec 2026)."""
+def _current(out_dir, sample):
+    """Is the CAD of a sample in out_dir the CAD of the sample file as it is now, built under the checks of
+    now? Its <case>_cad.json must say so: CHECKS, the md5 of the sample file and of its set-up file (False for
+    no record, one of an older code, a CAD left from another table or set-up, a sample that cannot be read)."""
     try:
-        with open(os.path.join(str(out_dir), f"{describe(sample)[1]}_cad.json")) as fh:
-            return json.load(fh).get("checks")
+        _, case, setup = describe(sample)
+        with open(os.path.join(str(out_dir), f"{case}_cad.json")) as fh:
+            record = json.load(fh)
     except (OSError, ValueError):
-        return None
+        return False
+    md5 = (_md5(sample), _md5(setup))
+    return record.get("checks") == CHECKS and all(md5) and (record.get("source_md5"), record.get("setup_md5")) == md5
+
+
+def _not_the_tables(samples, vectors):
+    """The sample files that are not their table's rows, as phrases ([]: every sample is its row). samples
+    {case: path}, vectors {case: the table's design vector}."""
+    import xgeom_space as XS
+    out = []
+    for c in sorted(samples):
+        name = os.path.basename(samples[c])
+        if c not in vectors:
+            out.append(f"{name}: not a row of the table")
+            continue
+        try:
+            sample = XF.read_sample(samples[c])
+            setup = sample.setup_path()
+            why = (XS.space_of(setup).mismatch(samples[c], vectors[c]) if os.path.isfile(setup)
+                   else f"its set-up {sample.setup} is not there")
+        except (OSError, ValueError) as exc:                  # not a sample file, or its set-up no set-up file
+            why = str(exc).replace(samples[c] + ": ", "")
+        if why:
+            out.append(f"{name}: {why}")
+    return out
+
+
+def faces_report(out_dir, samples, cases):
+    """What a round's accepted CADs have for faces, as a line to say: the same number in every one, or the
+    numbers and the cases that differ from the most common one (a mesh script counts on the same faces in every
+    design). '' when no record says (CADs of before 4 Dec 2026)."""
+    counts = {}
+    for c in cases:
+        try:
+            with open(os.path.join(str(out_dir), f"{describe(samples[c])[1]}_cad.json")) as fh:
+                n = json.load(fh).get("faces")
+        except (OSError, ValueError, KeyError):
+            n = None
+        if n is not None:
+            counts.setdefault(int(n), []).append(c)
+    if not counts:
+        return ""
+    usual = max(counts, key=lambda n: len(counts[n]))
+    if len(counts) == 1:
+        return f"every CAD has {usual} faces"
+    others = "; ".join(f"{n} in case{'s' if len(counts[n]) > 1 else ''} " + ", ".join(str(c) for c in sorted(counts[n]))
+                       for n in sorted(counts) if n != usual)
+    return f"the CADs do NOT all have the same faces: {usual} in {len(counts[usual])} of them; {others}"
 
 
 def _write_rows(path, rows):
@@ -269,20 +339,40 @@ def run_round(round_num, root=None, iges=False, timeout=TIMEOUT_S, workers=1, sa
     if not samples:
         raise SystemExit(f"no sample files in {paths['samples_dir']}: run Initial_sampling.py"
                          + (f" --round {round_num}" if round_num else "") + " first")
-    accepted, rejected = _rows(paths["cad_accepted"]), _rows(paths["cad_rejected"])
-    old = [c for c in sorted(accepted) if c in samples and _checks(paths["geometry_dir"], samples[c]) != CHECKS]
-    if old:                                                   # built under other design checks: not kept
-        say(f"round {round_num}: {len(old)} accepted cases were built before the design checks of now (the root "
-            f"completely on its hub, 4 Dec 2026): checked and built again (cases "
-            + ", ".join(str(c) for c in old) + ")")
-        for c in old:
-            del accepted[c]
-    todo = [c for c in sorted(samples) if c not in accepted]
     vectors = {}                                              # the round's table: each case's design vector
     if paths["control_points"].exists():
         d = len(XF.read_sample(samples[min(samples)]).values)
-        rows, x = split_case_ids(load_table(paths["control_points"]), d)
-        vectors = {case_id(round_num, row): xi for row, xi in zip(rows, x)}
+        wrong = []
+        try:
+            rows, x = split_case_ids(load_table(paths["control_points"]), d)
+            vectors = {case_id(round_num, row): xi for row, xi in zip(rows, x)}
+            wrong = _not_the_tables(samples, vectors)
+        except ValueError as exc:                             # another number of variables than the samples'
+            wrong = [f"{os.path.basename(samples[min(samples)])} has {d} variables: {exc}"]
+        if wrong:                                             # never a CAD listed with another design's vector
+            raise SystemExit(f"sample files that are not the designs of {paths['control_points'].name}: "
+                             f"{len(wrong)} in {paths['samples_dir']} (" + "; ".join(wrong[:3])
+                             + ("; ..." if len(wrong) > 3 else "") + "). They are left from another table or "
+                             "set-up: move or delete that folder, run Initial_sampling.py"
+                             + (f" --round {round_num}" if round_num else "") + " again (it writes the table's "
+                             "sample files), then this")
+    accepted, rejected = _rows(paths["cad_accepted"]), _rows(paths["cad_rejected"])
+    gone = sorted(c for c in set(accepted) | set(rejected) if c not in samples)
+    if gone:                                                  # rows left from another table
+        say(f"round {round_num}: taken off the lists, the cases with no sample file: "
+            + ", ".join(str(c) for c in gone))
+        for c in gone:
+            accepted.pop(c, None)
+            rejected.pop(c, None)
+    old = [c for c in sorted(accepted) if not _current(paths["geometry_dir"], samples[c])]
+    if old:                                                   # not the CAD of the sample as it is now
+        say(f"round {round_num}: checked and built again, {len(old)} of the accepted cases ("
+            + ", ".join(str(c) for c in old) + "): a CAD built under older design checks (those of now: 4 Dec "
+            "2026, the root completely on its hub, the same faces in every sector), or from another sample file "
+            "or set-up than those of now")
+        for c in old:
+            del accepted[c]
+    todo = [c for c in sorted(samples) if c not in accepted]
     say(f"round {round_num} ({tag}): {len(samples)} samples, {len(samples) - len(todo)} with CAD already; building "
         f"{len(todo)} into {paths['geometry_dir']}")
 
@@ -303,6 +393,9 @@ def run_round(round_num, root=None, iges=False, timeout=TIMEOUT_S, workers=1, sa
     _write_rows(paths["cad_rejected"], rejected)
     say(f"round {round_num}: CAD for {len(accepted)} of {len(samples)} designs ({paths['cad_accepted'].name}); "
         f"{len(rejected)} without ({paths['cad_rejected'].name})")
+    faces = faces_report(paths["geometry_dir"], samples, [c for c in sorted(accepted) if c in samples])
+    if faces:
+        say(f"round {round_num}: {faces}")
     return out
 
 

@@ -485,13 +485,18 @@ def test_root(tmp, table):
     ds = with_curve(d, "skew", lambda v: v + 20.0)                  # the whole blade 20 deg more skew
     a_s, b_s = BM.root_extent(ds, p)
     shift = np.deg2rad(20.0) * float(ds.prop("pitch")(ds.r0)) * ds.diameter / (2.0 * np.pi)   # theta_s P / (2 pi)
-    para_x = BM.blade_points(ds, p)[0][:53, 0]                      # para.py's root section: its skew set to 0
+    para_r, para_s = (BM.blade_points(q, p)[0][:53] for q in (d, ds))   # para.py's root section, of each
+    turn = np.arctan2(para_s[:, 1], para_s[:, 2]) - np.arctan2(para_r[:, 1], para_r[:, 2])
     check("root_extent: the root section's axial extent on the blade's surface, the CAD's (every point at the "
           "root radius; 600 points and 240 agree to 0.02 mm); 20 deg more skew moves it along the axis by the "
-          "skew-induced rake, theta_s P / (2 pi), which para.py's root section (built at skew 0) does not show",
+          "skew-induced rake, theta_s P / (2 pi). para.py's root section follows since 4 Dec 2026 (it was built "
+          "at skew 0 whatever the root's skew): the same shift along the axis, turned 20 deg about it, and its "
+          "extent the surface's within 0.5 mm",
           [np.abs(np.hypot(root[:, 1], root[:, 2]) - d.hub_radius).max(), root[:, 0].min() - a, root[:, 0].max() - b,
-           abs(a_s - a) - shift, abs(b_s - b) - shift, abs(para_x.min() - a_s) > 0.9 * shift],
-          [0, 0, 0, 0, 0, 1], 2e-5)
+           abs(a_s - a) - shift, abs(b_s - b) - shift, np.abs(np.abs(para_s[:, 0] - para_r[:, 0]) - shift).max(),
+           np.abs(np.abs(turn) - np.deg2rad(20.0)).max(), abs(para_s[:, 0].min() - a_s) < 5e-4,
+           abs(para_s[:, 0].max() - b_s) < 5e-4],
+          [0, 0, 0, 0, 0, 0, 0, 1, 1], 2e-5)
 
     dc = d.with_hub("cone", base=0.2, top=0.07, x=-0.4)
     margin = max(BM.ROOT_MARGIN * (dc.radius - dc.hub_radius), BM.ROOT_MARGIN_M)
@@ -521,13 +526,39 @@ def test_root(tmp, table):
     over_y = BM.root_on_hub(with_curve(d, "thickness", lambda v: 2.5 * v), p)
     z7 = BM.root_on_hub(d, BM.with_blades(p, 7))
     check("problems (no CAD, no sample): a root with skew that reaches past the hub's end, on the cone and on the "
-          "cylinder (the root's true place, not para.py's); the blades' roots overlapping on the hub (a thicker "
+          "cylinder (where the root is: its own skew counts); the blades' roots overlapping on the hub (a thicker "
           "root: the footprint leaves its 360/Z sector), on both; 7 blades of the MSc root still fit",
           [len(aft), "does not reach under the whole blade root" in aft[0], len(cyl),
            "does not cover the blade root" in cyl[0], len(over_c["problems"]), over_c["gap_deg"] < 1.0,
            "roots overlap on the hub" in over_c["problems"][0], len(over_y["problems"]), over_y["gap_deg"] < 1.0,
            len(z7["problems"]), 1.0 < z7["gap_deg"] < BM.root_on_hub(d, p)["gap_deg"]],
           [1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1], 0)
+
+    import prop_hub as PH
+
+    class Centre:                                           # a sector's centre curve p_h(x), as hub_new's spline
+        def __init__(self, x0, x1, fn):
+            self.x, self.fn = np.array([x0, x1]), fn
+
+        def __call__(self, x):
+            return self.fn(np.asarray(x, dtype=float))
+
+    flat, helix = Centre(0.0, 1.0, lambda x: 0.0 * x), Centre(0.0, 1.0, lambda x: np.radians(80.0) * (x - 0.5))
+    rad = np.radians
+    t_in = PH.seam_turn(rad(90.0), flat, rad(70.0), 0.0, 1.0, 6)          # the wedge 40 .. 100 deg: the seam in it
+    t_half = PH.seam_turn(rad(90.0), flat, rad(-60.0), 0.0, 1.0, 6, 3)    # half a propeller: -90 .. 90 deg
+    t_helix = PH.seam_turn(rad(90.0), helix, rad(20.0), 0.0, 1.0, 6)      # a helical wedge: -50 .. 90 deg over x
+    check("the hub's seam and the sector (prop_hub.seam_turn; 4 Dec 2026: the same faces in every design): a seam "
+          "outside the wedge leaves the hub as it is (turn 0), a degree clear of it too; a seam inside it, or "
+          "within half a degree of it, is turned to the angle opposite the wedge's middle (turn_x takes theta to "
+          "theta - turn), for one blade, for half a propeller and for a wedge that winds along the hub; a wedge "
+          "all the way round the hub: no turn",
+          [PH.seam_turn(rad(90.0), flat, rad(0.0), 0.0, 1.0, 6), PH.seam_turn(rad(90.0), flat, rad(59.0), 0.0, 1.0, 6),
+           np.degrees(rad(90.0) - t_in) % 360.0 - 250.0, np.degrees(rad(90.0) - t_half) % 360.0 - 180.0,
+           np.degrees(rad(90.0) - t_helix) % 360.0 - 200.0,
+           PH.seam_turn(rad(90.0), flat, rad(59.6), 0.0, 1.0, 6) != 0.0,
+           PH.seam_turn(rad(90.0), Centre(0.0, 1.0, lambda x: rad(320.0) * x), 0.0, 0.0, 1.0, 6)],
+          [0, 0, 0, 0, 0, 1, 0], 1e-9)
 
     steep = with_curve(dc, "chord", lambda v: np.r_[0.02, v[1:]])       # the chord falls steeply to the root
     r_s = BM.root_on_hub(steep, p)
@@ -1155,7 +1186,17 @@ def test_cad(tmp, table):
     import vehicle_cad as VC
     dc = design.with_hub("cone", base=0.2, top=0.07, x=-0.4)
     t0 = time.time()
-    out2 = BM.write_cad(tmp, "cone", dc, p, {"part": "sector"})
+    import prop_hub as PH
+    kept, sector_of = {}, PH.propeller_solid
+
+    def keep_blade(blade, hub, n_blades, k=None):                    # the blade solid write_cad makes, for the
+        kept["blade"] = blade                                        # checks of the sector below
+        return sector_of(blade, hub, n_blades, k)
+    PH.propeller_solid = keep_blade
+    try:
+        out2 = BM.write_cad(tmp, "cone", dc, p, {"part": "sector"})
+    finally:
+        PH.propeller_solid = sector_of
     solid = CK.read_step(out2["cad_paths"]["step"])
     n_solids, valid, vol = VC.solid_report(solid)
     print(f"       the cone sector in {time.time() - t0:.0f} s: {out2['faces']} faces, {vol / 1e6:.3f} dm^3, the "
@@ -1165,7 +1206,6 @@ def test_cad(tmp, table):
           [out2["part"] == "sector", out2["valid"], n_solids, valid, vol / out2["volume_mm3"],
            out2["root_ring_mm"] < 1000.0 * dc.hub.min_radius(*BM.root_extent(dc, p)),
            out2["footprint_gap_deg"] > 1.0], [1, 1, 1, 1, 1, 1, 1], 1e-6)
-    import prop_hub as PH
     hub_mm = dc.hub.scaled(1000.0)
     inside = CK.box((-50.0, -20.0, 30.0), (50.0, 20.0, 60.0))        # in the hub's radius everywhere (mm)
     outside = CK.box((150.0, -20.0, 60.0), (210.0, 20.0, 150.0))     # part of it out of the cone's narrow end
@@ -1188,6 +1228,67 @@ def test_cad(tmp, table):
            runtime_error(PH.propeller_solid, outside, hub_mm, 5), PH.inside_hub(through, hub_mm) > 1.0,
            PH.inside_hub(cut, hub_mm) < PH.CUT_IN_MM, len(CK.shapes(cut, "SOLID")), no_cut],
           [0, 0, 1, 1, 1, 1, 1, 1, 1], 0.05)
+    # the same faces in every design (4 Dec 2026): the hub's seam in the blade's sector, and the hub as NURBS
+    # surfaces when OpenCascade gets the cut wrong
+    hub_of, cut_of, th_ref = PH.hub_solid, PH._cut_blade, np.radians(out2["theta_ref_deg"])
+
+    def with_seam(theta):                                            # the sector on a hub whose seam is at theta
+        PH.hub_solid = lambda h: VC.transformed(hub_of(h), VC.turn_x(np.radians(90.0) - theta), np.zeros(3))
+        try:
+            return PH.propeller_solid(kept["blade"], hub_mm, 5, 1)
+        finally:
+            PH.hub_solid = hub_of
+    seam_solid, seam_info = with_seam(th_ref)                        # on the footprint's own angle: in the sector
+    away_solid, away_info = with_seam(th_ref - np.radians(seam_info["seam_turn_deg"]))   # where that one put it
+    tries = []
+
+    def cut_fails_once(blade, solid_hub, h):
+        tries.append(1)
+        if len(tries) == 1:
+            raise PH.KernelError("the hub did not cut the blade at its root (made to fail here)")
+        return cut_of(blade, solid_hub, h)
+    PH._cut_blade = cut_fails_once
+    try:
+        nurbs_solid, nurbs_info = PH.propeller_solid(kept["blade"], hub_mm, 5, 1)
+    finally:
+        PH._cut_blade = cut_of
+    nurbs_kinds = {CK.surface_kind(f) for f in CK.faces(nurbs_solid)}
+    import hub_new
+    fp_mm = 1000.0 * BM.root_on_hub(dc, p)["footprint"]              # the sector's centre curve, from the design
+    centre = hub_new._centred_centre_curve(fp_mm, th_ref, hub_mm.x_base, hub_mm.x_tip)[0]
+
+    def names(shape):                                                # the faces' names, in the shape's order
+        named = PH.sector_faces(shape, hub_mm, th_ref, centre)
+        return [next(n for n, f in named.items() if CK.is_same(f, g)) for g in CK.faces(shape)] if named else []
+    f10 = CK.faces(solid)
+    mixed = CK.reordered(solid, f10[5:] + f10[:5])                   # the blade's faces first, the hub's after
+    again, told = PH.in_order(mixed, hub_mm, th_ref, centre)
+    check("the faces' order (prop_hub.SECTOR_FACES; a mesh script counts on it): the built sector's ten faces, "
+          "read back from its STEP, are base, cone, the two sides, nose and the blade's five (the side that "
+          "looks downstream, the leading edge's, the side that looks upstream, the trailing edge's, the tip), in "
+          "that order, and the build says so; a sector with the same faces in another order is put back in it "
+          "(valid, the same volume); the sector built with the hub as NURBS has them in that order too",
+          [names(solid) == list(PH.SECTOR_FACES), out2.get("faces_in_order") is True,
+           names(mixed) == list(PH.SECTOR_FACES[5:] + PH.SECTOR_FACES[:5]), told,
+           names(again) == list(PH.SECTOR_FACES), CK.is_valid(again), CK.volume(again) / CK.volume(solid),
+           names(nurbs_solid) == list(PH.SECTOR_FACES), nurbs_info.get("faces_in_order") is True,
+           names(seam_solid) == list(PH.SECTOR_FACES)], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 1e-9)
+    print(f"       the build's own sector: the hub's seam turned {out2['seam_turn_deg']:.1f} deg; with the seam on "
+          f"the footprint's angle: {seam_info['seam_turn_deg']:.1f} deg")
+    check("the same faces in every design: with the hub's seam on the blade's own angle (in the sector) the hub is "
+          "turned about its axis and the sector has the faces and the volume of the build's, its cone one face; "
+          "with the seam where that turn put it nothing is turned and the sector is the same. When the cut fails "
+          "(made to, once) the sector is built with the hub as NURBS surfaces: one valid solid, the same number "
+          "of faces, all B-splines, the same volume and footprint clearance, and the info says so",
+          [seam_info["seam_turn_deg"] != 0.0, CK.count_faces(seam_solid) - out2["faces"],
+           [CK.surface_kind(f) for f in CK.faces(seam_solid)].count("cone"), CK.is_valid(seam_solid),
+           abs(VC.volume(seam_solid) / out2["volume_mm3"] - 1.0) < 1e-6, away_info["seam_turn_deg"],
+           CK.count_faces(away_solid) - out2["faces"], abs(VC.volume(away_solid) / VC.volume(seam_solid) - 1.0) < 1e-8,
+           nurbs_info.get("hub_surfaces") == "nurbs", "made to fail" in nurbs_info.get("kernel_note", ""),
+           len(CK.shapes(nurbs_solid, "SOLID")), CK.is_valid(nurbs_solid), CK.count_faces(nurbs_solid) - out2["faces"],
+           nurbs_kinds == {"bspline"}, abs(VC.volume(nurbs_solid) / out2["volume_mm3"] - 1.0) < 1e-5,
+           abs(nurbs_info["footprint_gap_deg"] - out2["footprint_gap_deg"]) < 0.05, "hub_surfaces" in out2],
+          [1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0], 1e-7)
     back = CK.read_iges(out2["cad_paths"]["iges"])
     with open(out2["cad_paths"]["iges"]) as fh:
         d = [ln for ln in fh.read().splitlines() if len(ln) >= 73 and ln[72] == "D"]

@@ -39,6 +39,8 @@ import numpy as np
 import xgeom_files as XF
 
 BOUND_TOL = 1e-9                 # an entry this far outside its bounds (of their width) still counts as inside
+SAME = 1e-7                      # a sample file's value this near its design's (of the value's size plus its entry's
+                                 # bounds' width) is that design's: a round's table carries 10 figures, the file 12
 _SPACES = {}                     # Space by (set-up path, its modification time): load_sample's
 
 
@@ -78,6 +80,25 @@ class Space:
             return self.ld.space.vector_given(values)
         except ValueError as exc:
             raise ValueError(f"{os.path.basename(self.setup)}: {exc}") from None
+
+    def mismatch(self, path, x):
+        """Why a sample file is not the design vector x of this set-up, in a few words ('' when it is): it
+        names another set-up file, its variables are not the free ones, or its values are another design's (to
+        the figures the files carry: SAME). A campaign's check that a sample file found in its folder is the
+        design of its table's row."""
+        try:
+            sample = XF.read_sample(path)
+        except (OSError, ValueError) as exc:
+            return str(exc).replace(f"{path}: ", "")
+        x = np.asarray(x, dtype=float).ravel()
+        if not same_file(sample.setup_path(), self.setup):
+            return f"its set-up is {sample.setup}"
+        if sorted(sample.values) != sorted(self.names) or x.size != len(self):
+            return "its variables are not the set-up's free ones"
+        want = self.values(x)
+        got, want = (np.array([d[n] for n in self.names], dtype=float) for d in (sample.values, want))
+        near = SAME * (np.abs(want) + self.bounds[:, 1] - self.bounds[:, 0])
+        return "" if np.all(np.abs(got - want) <= near) else "its values are another design's"
 
     def problems(self, x):
         """What stops the design of x, as messages ([]: it can be built)."""
@@ -180,6 +201,17 @@ def read_table(path):
                 fractions.append(parts[0])
     rows = np.array(rows, dtype=float).reshape(-1, 3)
     return names, rows[:, :2], rows[:, 2], tuple(fractions)
+
+
+def same_file(a, b):
+    """Do two paths name one file (as written, or as the system finds them when both are there)?"""
+    a, b = os.path.abspath(a), os.path.abspath(b)
+    if os.path.normcase(a) == os.path.normcase(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def space_of(setup):
