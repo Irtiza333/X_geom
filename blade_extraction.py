@@ -5,9 +5,9 @@ The six radial distributions of a propeller blade (pitch, chord, thickness,
 camber, skew and rake over r/R), its section shapes and its diameter, backed
 out of its CAD (STEP or IGES) and written as an XGeom blade component file
 (xgeom_files.py, claude/xgeom-file-formats.md) that the design tool, the
-optimiser and the MSc code read (blade_modify.load_component). The one-off
-bb2/bb2_sections.py did this for BB2's propeller with its numbers built in;
-this is the general script (13 Nov 2026, the user's request).
+optimiser and the MSc code read (blade_modify.load_component). A one-off
+script had done this for one propeller with its numbers built in; this is the
+general script (13 Nov 2026, the user's request).
 
 What the file must hold: the blades as faces or solids (the hub may be there or
 not: faces of revolution about the axis are left out of the blades). Nothing
@@ -41,8 +41,8 @@ How (per blade, the one --blade picks, the first found by default):
   shape     camber and half thickness at para.py's 26 stations of x/c'
             (airfoils.shape); t/c and f/c their maxima over c'. The shape at
             --ref-rr (0.7) is the component's section table; every cut's goes
-            to <case>_section_tables.dat (section_tables: bb2_build.py's
-            per-radius shapes)
+            to <case>_section_tables.dat (section_tables: the per-radius
+            shapes, blade_sections.py)
   skew      theta_root - theta of the reference point half the chord c' from
             the LE on the nose-tail line, deg (the root row's skew is 0, the
             skew's datum: the root's reference point sets theta_root)
@@ -68,11 +68,11 @@ per r/R), <case>_check.png (the distributions against r/R). Then the blade is
 rebuilt from the component file (blade_modify, BladeSurface with the one
 section table) and each cut is compared with it on its cylinder: the largest
 and RMS distance per cut are printed (the one table's shape is the error away
-from --ref-rr; with the section at each radius, as bb2_build.py builds, it is
+from --ref-rr; with the section at each radius (blade_sections.py) it is
 the fit's).
 
-    python blade_extraction.py prop.igs --case bb2_prop --out bb2/outputs --diameter 5000 \\
-        --x0 1353.7785 --hub 797.2206 138.0353 1568.754 1929.9057 --tip-pitch 0.8296
+    python blade_extraction.py prop.igs --case my_prop --out outputs/blade --diameter 5000 \\
+        --x0 1350 --hub 800 140 1570 1930 --tip-pitch 0.83
     python blade_extraction.py blade.step                        # any propeller: D measured, the hub a cylinder
 
 Needs pythonocc-core (OCC.Core) or cadquery-ocp (OCP), through xcad_loft's shim.

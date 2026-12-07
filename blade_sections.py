@@ -8,11 +8,10 @@ under section_tables) as a BladeSurface, SectionsBladeSurface, cubic in r/R
 between the tables. The one-table BladeSurface of the MSc code is the special
 case of one section family; blade_modify.blade_surface builds this one when
 the parameters carry the tables, so the design tool's views, the CAD and the
-checks follow the shapes the propeller has (BB2's propeller: one table is off
-by 23 mm at the root, the tables within 1 mm; bb2/bb2_build.py built the BB2
-set-up files with the same class).
+checks follow the shapes the propeller has (on one propeller backed out of its
+CAD a single table is off by 23 mm at the root, the tables within 1 mm).
 
-    tables = read_tables("bb2_prop_section_tables.dat")      # [(r/R, table text)]
+    tables = read_tables("my_prop_section_tables.dat")       # [(r/R, table text)]
     blade = SectionsBladeSurface(tables, *design.props(), d=design.diameter, r_root=design.r0,
                                  root_extension=ext, airfoil_path=params.section_path())
 """

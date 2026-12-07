@@ -4,7 +4,7 @@ xgeom_wing.py
 The wing and the fin in the XGeom design tool (xgeom_tool.py): a wing's component file (wing_modify.py,
 xgeom_files.py) as the tool's variables, its live views and the CAD build. The two share all of it; each has its
 own file and output folder (ROLES). Since 13 Nov 2026 the rudder too, as a planar lifting surface (PlanarRudderAdapter: a
-component file of kind rudder, such as BB2's stern plane, bb2/outputs/bb2_sternplane.txt), the Rudder slot's
+component file of kind rudder, such as outputs/wind_tunnel_rudder.txt), the Rudder slot's
 other model beside the modified-below-H one (xgeom_rudder.py); it has no default file. Since 20 Nov 2026 the
 blended wing body (BwbAdapter: kind bwb, bwb_glider.txt), the Hull slot's other body beside the cylindrical hull
 (xgeom_hull.py): the wing's model over the half-span from the centre line, every curve flat there (wing_modify:
@@ -521,7 +521,7 @@ class FinAdapter(WingAdapter):
 
 class PlanarRudderAdapter(WingAdapter):
     """The rudder as a planar lifting surface: a component file of kind rudder on wing_modify's engine (for
-    example bb2/outputs/bb2_sternplane.txt, BB2's stern plane, bb2_aft_setup.py), the tool's Rudder slot's
+    example outputs/wind_tunnel_rudder.txt), the tool's Rudder slot's
     other model beside the modified-below-H one (xgeom_rudder.RudderAdapter). Save set-up writes kind rudder."""
     role = "rudder"
 

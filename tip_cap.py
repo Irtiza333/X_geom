@@ -39,7 +39,7 @@ edge radius on a flat face is a flat tip with rounded edges; edge_radius equal t
 the local half-thickness is a fully rounded tip.
 
 A second family (`ScaledCap`, 18 Nov 2026) for caps whose cross-sections scale
-with the local half-thickness instead of carrying radii in mm (BB2's stern plane,
+with the local half-thickness instead of carrying radii in mm (a stern plane's dome,
 the DRDC closures of propeller blades): the top is H(u) = k(u) w(u), k along the
 chord the same cubic Bezier law as the face above (k_le, k_te, b1, b2, all
 dimensionless), and each cross-section is the superellipse

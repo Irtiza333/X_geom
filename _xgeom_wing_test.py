@@ -828,7 +828,7 @@ def test_cap(tmp):
     import xgeom_wing as XW
     ld = WM.load_component(os.path.join(HERE, "fin.txt"))
     p, d = ld.params, ld.design
-    cap = TC.ScaledCap(0.25, 0.27, -0.005, -0.02, 2.44, 2.32)                # BB2's stern plane's, about
+    cap = TC.ScaledCap(0.25, 0.27, -0.005, -0.02, 2.44, 2.32)                # a stern plane's dome, about
     p.cap = cap
     path = WM.write_component(os.path.join(tmp, "capped.txt"), p, d, ld.space, {"sections": 21, "cap_loops": 12},
                               "capped", ["a fin with a scaled tip cap"], "rudder")

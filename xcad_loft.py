@@ -32,14 +32,14 @@ patch the cap alone).
   lines (10.7 and 12.4 before). A flatter slope was tried first (0.75: 5.6
   and 7.1 mm): the angle between the lines at the tip patch's corners is
   about atan(tip_drop) and at the strips' top corners about 90 deg less
-  that, so it closed the tip patch's corners to 33 deg, and on BB2's stern
+  that, so it closed the tip patch's corners to 33 deg, and on a stern
   plane (a 15 mm TE round that a flatter top edge passes within a few mm of
   the rim) every slope from 0.5 to 1.25 turned the normal across the tip
   patch's TE edge by 4.5 to 7.8 deg (2.6 at 1.5). With the thin strips at
   1.5 the corners keep their angles (the rudder's tip patch 47 to 53 deg,
   its strips 42 to 48; 53 to 57 and 40 to 42 before) and the normal turns
   less across the tip patch's edges (0.07 deg at most on the rudder, 0.97
-  on BB2's plane; 0.63 and 2.6 before). Where a slope under TIP_DROP_SAFE
+  on the stern plane; 0.63 and 2.6 before). Where a slope under TIP_DROP_SAFE
   (1.5) is given that folds the tip patch or turns the normal across its
   edges by more than EDGE_TURN (2 deg), loft_loops builds the solid again
   at 1.5 and keeps the smoother.
@@ -57,11 +57,11 @@ patch the cap alone).
   wind-tunnel rudder's tip patch had a TE edge of 3.2 mm against an LE edge
   of 30.7 (both 30.7 then, the TE strip 10.6 mm to each side of the TE
   instead of 1.26; both 8.6 mm with the thin strips, the TE strip 3.1 mm),
-  BB2's stern plane 60 against 453 (135 both now). Without a cap the flat top's
+  the stern plane 60 against 453 (135 both now). Without a cap the flat top's
   two ends are matched the same way (the TE strip as wide as the LE strip).
 - The round inside the TE strip. Where its curvature jumps (the round's ends)
   a strip fitted across on the plain knots rings: its rows turned off the
-  sections' curves by 0.4 deg on the wind-tunnel rudder, 0.7 on BB2's plane.
+  sections' curves by 0.4 deg on the wind-tunnel rudder, 0.7 on the stern plane.
   The knots across the strips are halved where a row's fit turns off its
   section's curve by more than STRIP_ANGLE (0.05 deg; _strip_knots, mirrored
   about the middle, up to STRIP_POLES): 94 poles across on the rudder (67
@@ -122,7 +122,7 @@ patch the cap alone).
   no line leaves an edge at less than EDGE_ANGLE (_into_plane). The result's
   tip_angle is the smallest angle between the patch's two families of
   lines, 0 when they cross somewhere (a fold; the notes say so): 9 deg on
-  BB2's stern plane, 11 on the wind-tunnel rudder (12 and 16 with the wide
+  the stern plane, 11 on the wind-tunnel rudder (12 and 16 with the wide
   strips). Its tip_turn is the largest turn of the normal across the tip
   patch's edges (_edge_turn).
 - A rounding along the tip's edge. The wind-tunnel rudder's cap runs from
@@ -139,7 +139,7 @@ patch the cap alone).
   gone: the patch's normals within 0.4 deg of its data over 99 % of the
   band (0.9 before), its curvature across the round one smooth hump. The
   loops sample that round's end at 0.14 to 0.44 mm, no finer than the
-  blend. A cap without jumps (BB2's, a dome) is left as it is; the note and
+  blend. A cap without jumps (a dome) is left as it is; the note and
   the result's tip_blend say when a cap was blended, over what stretch and
   by how much.
 - A step from one horizontal loop to the next (sections from another
@@ -178,8 +178,8 @@ patch the cap alone).
 - The cap is only as fine as its loops: a rounded tip edge needs loops close
   together across it (Rudder_geom_extraction writes 40 cap loops for that).
   The loops' points have to lie on the body: a section algorithm's cut is a
-  polygon through its own steps, up to 0.01 mm inside a nose (BB2's loops
-  are put back on the CAD point by point, bb2_sternplane_loft.py). The cap's
+  polygon through its own steps, up to 0.01 mm inside a nose (the stern
+  plane's loops were put back on its CAD point by point). The cap's
   loops have to run into the rim's LE and TE points, as both of those do: a
   loop that ends over such a point leaves a blade above it, which the tip
   patch can only follow folded. A cap whose ends are far blunter than these
@@ -547,7 +547,7 @@ LE_MARGIN = 0.5                            # strip_frac None: the LE strip reach
                                            # rounding (to a quarter of the peak curvature) to each side of the LE.
                                            # 0.5 since 20 Nov 2026 (1.5 before): the tip patch's corners, at
                                            # TIP_DROP times the strips' reach under the tip, a fifth as deep
-                                           # (the wind-tunnel rudder 2.05 and 3.25 mm, BB2's stern plane 26 and
+                                           # (the wind-tunnel rudder 2.05 and 3.25 mm, the stern plane 26 and
                                            # 51); 0.35 to 0.4 leave the tip patch's lines 8 to 10 deg apart at
                                            # the tops of the edge lines and its normals up to 6 deg off the tip's
 LE_WINDOW = 0.25                           # ... the LE's rounding looked for within this share of a side's arc
@@ -558,7 +558,7 @@ TE_DROP = 0.1                              # the TE strip reaches at least TE_MA
 TE_MARGIN = 1.0                            # where the curvature has fallen to TE_DROP of its peak (the TE's
                                            # round), and as far as the tip patch's TE edge needs to be as long as
                                            # its LE edge (_match_te; 20 Nov 2026). Until then the strip was the
-                                           # round, its seams where the round meets the flanks (BB2's 15 mm round
+                                           # round, its seams where the round meets the flanks (a 15 mm round
                                            # inside a strip twice as wide had left a ripple of 0.2 deg along its
                                            # end, the whole span)
 EDGE_RTOL = 1.0e-3                         # the TE strip is widened until the tip patch's TE edge is as long
@@ -568,7 +568,7 @@ STRIP_POLES = 130                          # on them turns off its section's cur
                                            # to this many poles across (_strip_knots). A TE strip wider than the
                                            # TE's round has the round's ends inside it, and their jump of
                                            # curvature rang in a fit on the plain knots: 0.4 deg on the
-                                           # wind-tunnel rudder, 0.7 on BB2's stern plane
+                                           # wind-tunnel rudder, 0.7 on the stern plane
 TIP_DROP = 1.5                             # the slope of the strips' top edges in the side view: the tip
                                            # patch's corners (the tops of the strip lines) sit under the tops
                                            # of the LE and TE lines by this times their distance from them
@@ -580,7 +580,7 @@ TIP_DROP = 1.5                             # the slope of the strips' top edges 
 TIP_DROP_SAFE = 1.5                        # loft_loops builds a solid again at this slope (the default) when a
 EDGE_TURN = 2.0                            # flatter one given leaves the tip patch folded or
                                            # turning the normal across one of its edges by more than EDGE_TURN
-                                           # deg (_edge_turn), and keeps the smoother: below 1.5 BB2's stern
+                                           # deg (_edge_turn), and keeps the smoother: below 1.5 the stern
                                            # plane, a TE round of 15 mm, turned it by 4.5 to 7.8 deg on the TE
                                            # edge about the round's ends, where the flatter top edge runs within
                                            # a few mm of the rim (2.6 at 1.5, at the TE's top; these with the
@@ -593,7 +593,7 @@ BAND_ACROSS = 33                           # ... and from the patch's edge up th
 RIM_SHARE = 0.088                          # the cap's lines start from this share of a strip's top row to
                                            # each side of its edge line: the rim lies on the tip patch's
                                            # lines v = 0.5 -+ half of it (_rim_lines). A larger share (0.15
-                                           # to 0.66 tried on BB2) leaves the rim crossing the patch's lines
+                                           # to 0.66 tried) leaves the rim crossing the patch's lines
                                            # over a longer stretch and takes two to seven times the poles
 EDGE_ANGLE = 15.0                          # no line of the tip patch leaves one of its edges at less than this
                                            # (deg; _into_plane)
@@ -775,7 +775,7 @@ def _bend(loop, arcs, step):
     """The curvature (1 / mm) of a _SmoothLoop at the arcs, as its points one step to each side of them give
     it (the circle through the three): the curvature at that scale, clear of the scatter of points packed
     closer than they are exact (801 points a loop put the spline's own curvature a hundredfold off within a
-    few mm of BB2's LE)."""
+    few mm of a blunt LE)."""
     arcs = np.atleast_1d(np.asarray(arcs, dtype=float))
     a, b, c = loop.at(arcs - step), loop.at(arcs), loop.at(arcs + step)
     ab, bc, ac = (np.linalg.norm(q - p, axis=1) for p, q in ((a, b), (b, c), (a, c)))
@@ -1251,7 +1251,7 @@ def _tip_mesh(flats, top, arcs, i_te, z_axis, info, widths, n_xi=CAP_STATIONS, m
     # the cap's rounding: where most wraps jump in curvature between their ends, every wrap is blended
     # over CAP_BLEND of the cap's tightest radius (the median over the wraps of their own: one stretch
     # along the chord, which the patch can follow), at most BLEND_SHARE of the wrap's own length (the
-    # short wraps about the tops of the edge lines); a cap without jumps, BB2's, is left as it is
+    # short wraps about the tops of the edge lines); a cap without jumps (a dome) is left as it is
     blend = CAP_BLEND > 0.0 and 2 * sum(wraps[i][4] for i in good) > len(good)
     tight = float(np.median([wraps[i][5] for i in good]))
     grid, moved = [], 0.0

@@ -1446,7 +1446,7 @@ XCAD_FRAME = np.array([[1.0, 0.0, 0.0],
 
 def xcad_loop(sec: Section) -> np.ndarray:
     """
-    One section as a closed 3D loop, in the point order of ORCA101.dat:
+    One section as a closed 3D loop, in the point order of para.py's file:
     start at the leading edge, run along the +Z side to the trailing edge,
     come back along the -Z side, and repeat the first point to close.
 
@@ -1468,7 +1468,7 @@ def xcad_loop(sec: Section) -> np.ndarray:
 def write_xcad(path: str, sections, units: str = "m", extra_loops=None) -> None:
     """
     The section stack in the point format XCAD reads (the layout of the
-    ORCA101.dat propeller file), with # and the section number on its own
+    propeller's points file, para.py's), with # and the section number on its own
     line before each section:
 
         #1
@@ -1478,12 +1478,12 @@ def write_xcad(path: str, sections, units: str = "m", extra_loops=None) -> None:
         #2
         ...
 
-    Sections run from the root (1) up to the top station, as ORCA101 runs
+    Sections run from the root (1) up to the top station, as that file runs
     from hub to tip. Columns are X Y Z in the XCAD frame, with the height as
     Z: origin at the root LE, +X chordwise LE->TE, +Z spanwise root->tip,
     and Y thickness, equal to -Z of the working frame (`XCAD_FRAME`, a
     rotation, so the frame stays right-handed and the loops turn the same
-    way about the span axis as in ORCA101). Metres as in ORCA101
+    way about the span axis as in that file). Metres as in that file
     (units="m") or millimetres (units="mm"). Eight decimals, single spaces,
     no header, Windows (CRLF) line endings.
 
@@ -2377,7 +2377,7 @@ def main():
                     help="degree of the polynomial fitted to each spanwise "
                          f"distribution (default {DEFAULT_FIT_DEG})")
     ap.add_argument("--xcad-units", choices=("m", "mm"), default="m",
-                    help="units of the XCAD section file (default m, as in ORCA101.dat)")
+                    help="units of the XCAD section file (default m, as para.py's points file)")
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()

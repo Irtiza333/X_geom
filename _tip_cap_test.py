@@ -8,7 +8,7 @@ known parameters gives those parameters back.
 
 Needs only numpy and scipy (and rot_axis.py / skew_symmetric_matrix.py are not
 needed here): the tip section is an analytic NACA 0016. The thickness-scaled
-family (ScaledCap, BB2's stern plane) is checked the same way: its sections,
+family (ScaledCap, a stern plane's dome) is checked the same way: its sections,
 its loops, and a fit that gives the parameters back.
 
     python _tip_cap_test.py

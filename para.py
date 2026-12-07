@@ -162,7 +162,7 @@ def para(MaxCamber, Pitch, ChordLength, MaxThickness, SkewAngle, Rake, R_values,
 
     if write_dat:
         GEOMETRY_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        filename = GEOMETRY_OUTPUT_DIR / f'ORCA{x1}.dat'
+        filename = GEOMETRY_OUTPUT_DIR / f'sample_blade{x1}.dat'
         with filename.open('w') as fileID:
             for point in points:
                 fileID.write(f'{point[0]:.8f} {point[1]:.8f} {point[2]:.8f}\n')

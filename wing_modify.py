@@ -49,7 +49,7 @@ load_component reads a component file exactly (a table file: its curves fitted a
 writes the design as one (the design tool's Save set-up, write_case's <case>.txt), write_params the table
 alone (a table file). Old parameter files (.dat) are not read (20 Nov 2026).
 
-Tip cap (18 Nov 2026, for BB2's stern plane): the geometry key 'cap' names a cap of tip_cap.py over the tip
+Tip cap (18 Nov 2026, for a stern plane's dome): the geometry key 'cap' names a cap of tip_cap.py over the tip
 section, 'scaled' (ScaledCap: cap_k_le, cap_k_te, cap_b1, cap_b2, cap_p, cap_q; the cap's height a share of
 the local half-thickness, its cross-sections superellipses) or 'radius' (CapParams: cap_h_le_mm, cap_h_te_mm,
 cap_b1_mm, cap_b2_mm, cap_crown_radius_mm, cap_edge_radius_mm, cap_te_radius_mm; the wind-tunnel rudder's

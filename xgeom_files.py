@@ -68,14 +68,14 @@ the modules read them.
 Assembly file:
 
     # XGeom assembly
-    # name           bb2
+    # name           suboff
     # note           ...
-    # hull           bb2_hull.txt                the component files, relative to the assembly file
-    # blade          bb2_blade.txt
-    # rudder         bb2_sternplane.txt
+    # hull           suboff_hull.txt             the component files, relative to the assembly file
+    # blade          msc_blade.txt
+    # rudder         outputs/wind_tunnel_rudder.txt
     # ---- placement                              the Vehicle tab's settings (xgeom_vehicle.Placement):
     # prop_x         1                            positions as x/L (0 the nose, 1 the aft end): here the
-    # rudder_x       0.89819                      hub's start and the rudders' root TE (BB2's aft half)
+    # rudder_x       0.95                         hub's start and the rudders' root TE
     # ...
     # ---- optimization run
     # samples        30                           round-0 designs

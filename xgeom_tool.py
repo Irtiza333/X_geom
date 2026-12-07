@@ -57,7 +57,7 @@ Vehicle
                             orange) closes the gaps the flat root leaves on the curved
                             hull. TE rake ticked: the rudder's angle is set instead,
                             its TE line that many deg from square to the axis (top aft
-                            positive; 0 square to it, as BB2's stern planes), meeting
+                            positive; 0 square to it, as stern planes often are), meeting
                             the hull at x; the rudder rests on the hull (the root's
                             closest point on it) and its root section is extruded along
                             the TE line until it meets the hull fully (the largest gap
@@ -314,8 +314,8 @@ hull_modify.load_component, rudder_modify.load_component, xgeom_files.load). The
 rudder modified below H is a component as the others (26 Nov 2026; kind
 rudder_h: the original's files, the curves with their join at H or their laws,
 the variables); XGeom no longer reads the JSON set-up it had. Load ... (or
---file) of a planar rudder's component file (kind rudder:
-bb2/outputs/bb2_sternplane.txt, outputs/wind_tunnel_rudder.txt) makes that
+--file) of a planar rudder's component file (kind rudder, such as
+outputs/wind_tunnel_rudder.txt) makes that
 rudder the original of the model modified below H (19 Nov 2026, the user: the
 panel must stay the same, H and tangent at H with it): xgeom_from_cad.
 rudder_from_planar writes its sections, tip and cap as an extraction would and
@@ -388,7 +388,7 @@ from xgeom_common import Row                                         # noqa: E40
 ADAPTERS = {"rudder": ("xgeom_rudder", "RudderAdapter"), "blade": ("xgeom_blade", "BladeAdapter"),
             "hull": ("xgeom_hull", "HullAdapter"), "wing": ("xgeom_wing", "WingAdapter"),
             "fin": ("xgeom_wing", "FinAdapter")}
-PLANAR_RUDDER = ("xgeom_wing", "PlanarRudderAdapter")   # a planar rudder's model (13 Nov 2026; BB2's stern plane):
+PLANAR_RUDDER = ("xgeom_wing", "PlanarRudderAdapter")   # a planar rudder's model (13 Nov 2026):
                                                          # the tool loads its files as the original of the model
                                                          # modified below H since 19 Nov (rudder_from_planar)
 BODIES = {"hull": ("xgeom_hull", "HullAdapter"), "bwb": ("xgeom_wing", "BwbAdapter")}   # the Hull slot's two

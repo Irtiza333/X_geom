@@ -48,8 +48,8 @@ points or of segments in the tool, which refits the curve and shows the error
     best_blade_forms, best_hull_orders, best_rudder_orders   the chosen forms with their errors
     blade_setup, hull_setup                               the set-up of an extracted table
     best_wing_forms, wing_setup                           the same for a planar rudder, fin or wing's table
-                                                          (wing_modify.WingParams; bb2/bb2_aft_setup.py
-                                                          extracts BB2's stern plane into one)
+                                                          (wing_modify.WingParams, however it was
+                                                          extracted)
     planar_rudder_setup(folder, setup_path)               a planar rudder's set-up from Rudder_geom_extraction's
                                                           outputs (the wind-tunnel rudder: its tilted tip and
                                                           its cap; 18 Nov 2026)
@@ -62,11 +62,11 @@ Command line (the file a STEP or IGES; for the blade an extracted <case>.txt, fo
 the hull a table file <case>_table.txt: the set-up only; written next to the file):
 
     python xgeom_from_cad.py rudder Wind_Tunnel_Rudder.stp
-    python xgeom_from_cad.py blade bb2/outputs/bb2_prop.txt
-    python xgeom_from_cad.py hull bb2/outputs/bb2_hull_table.txt --case bb2_hull
+    python xgeom_from_cad.py blade outputs/blade/my_prop.txt
+    python xgeom_from_cad.py hull outputs/hull/my_hull_table.txt --case my_hull
     python xgeom_from_cad.py rudder_planar outputs --case wind_tunnel_rudder   (an extraction folder: the
                                                                              planar set-up, no OCC needed)
-    python xgeom_from_cad.py rudder bb2/outputs/bb2_sternplane.txt   (a planar rudder's file: the original
+    python xgeom_from_cad.py rudder outputs/wind_tunnel_rudder.txt   (a planar rudder's file: the original
                                                                     modified below H, no OCC needed)
 """
 
@@ -485,8 +485,8 @@ def planar_rudder_setup(folder, setup_path, name=None, notes=(), rows=PLANAR_ROW
 PLANAR_SECTIONS = 61    # a planar rudder as the original of the model modified below H: its horizontal sections
 PLANAR_POINTS = 61      # ... points per side of each loop of its XCAD file, 121 a loop (cosine stations, the layout
                         # rudder_modify's sections take at that count): wing_modify.POINTS, the planar builds' own
-                        # (at 101 the tip patch over BB2's cap folds, in the planar build too)
-PLANAR_FIT_POINTS = 101     # ... and of the sections its section fits take (the stack file): BB2's blunt TE round
+                        # (at 101 the tip patch over a domed cap folds, in the planar build too)
+PLANAR_FIT_POINTS = 101     # ... and of the sections its section fits take (the stack file): a blunt TE round
                             # needs them to find its flank (temp_funcs.untruncated_profile; 61 do not)
 H_FRACTIONS = (0.1, 0.4)    # ... H between these fractions of its top horizontal section (the wind-tunnel
                             # rudder's 20 and 80 mm of 199.5), H itself the upper one
@@ -544,7 +544,7 @@ def _write_planar_corners(path, rows, tilted):
 
 
 def rudder_from_planar(component, out_dir=None, progress=print, sections=None, points=None):
-    """A planar rudder (a component file of kind rudder: bb2/outputs/bb2_sternplane.txt,
+    """A planar rudder (a component file of kind rudder, such as
     outputs/wind_tunnel_rudder.txt) as the original of the model modified below H (the user, 19 Nov 2026:
     loaded, it must give the same panel as the default rudder, H, tangent at H and the section control points
     with it). Its sections are written as Rudder_geom_extraction writes a CAD's, into out_dir (default

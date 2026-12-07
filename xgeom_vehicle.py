@@ -10,8 +10,8 @@ Placement (Placement, the Vehicle tab's settings). Positions along the hull are 
 0 the nose (a body without a nose: its front, the cut), 1 the hull's aft end (13 Nov 2026, the user: "a lot more
 intuitive, like hub starts at 1"):
     prop_x         where the propeller's hub starts (its forward end) on the axis, x/L; the blades follow at the
-                   hub's own offset, scaled with the propeller. 1: the hub's base on the hull's aft end (BB2:
-                   the hull ends where the hub begins). Default where the hub sits flush on the hull: the last x
+                   hub's own offset, scaled with the propeller. 1: the hub's base on the hull's aft end (a hull
+                   that ends where the hub begins). Default where the hub sits flush on the hull: the last x
                    where the hull's section is as wide as the hub's forward end (1 when the hull ends at least
                    as wide; on a hull that closes on the axis, where the tail narrows to the hub's radius)
     prop_d         the propeller's diameter in the vehicle (m): the blade design is scaled to it (its hub too);
@@ -30,7 +30,7 @@ intuitive, like hub starts at 1"):
     rudder_scale   the rudder (mm) to the hull's metres: 1 keeps its size (default)
     rudder_rake    None (default): each rudder pitched to the hull's slope (below); a number (deg): the rudder's
                    own angle, its TE line that far from square to the axis, positive with its top aft (0: the TE
-                   square to the axis, as BB2's stern planes)
+                   square to the axis, as stern planes often are)
     fin_x          where the fins' root LE sits on the hull, x/L; default a tenth of the way along the middle body
     fins           how many, 0 (none) to MAX_RUDDERS, evenly spaced around the axis from fin_angle (deg, as
                    rudder_angle; default 1 at 0, on top)

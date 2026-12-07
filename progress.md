@@ -1438,6 +1438,34 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   and vehicle cases built again (the DRDC sector, the whole propeller, the cone hub's sector, the solid
   sector, the trimmed blade, the vehicle's propeller, the vehicle with rudders and propeller) are the files
   of before; `_cad_reference.py` gives the same seven rows, so reference/ stays as it is.
+- No case named in the general code (6 Dec 2026; the user: "The naming should be general not bb2 or orca.
+  Remove any case specific naming from the code"; asked, he chose: the points file named as the case's other
+  files are, the comments reworded too, the bb2/ folder's scripts left as the case study's own).
+  - The per-case points file is sample_blade<case>.dat, the stem of the case's .iges and .stl. `para.py`
+    writes it when asked to (write_dat; it was ORCA<case>.dat) and `pipeline_config.py`'s cad_output_paths
+    names it under the key points_dat (it was orca_dat). No XGeom module reads the file or the key:
+    blade_modify and X_CAD_new call para with write_dat False.
+  - Comments, docstrings, usage examples and test labels name no case: `xcad_loft.py`, `xgeom_files.py` (its
+    assembly example is SUBOFF's, as in claude/xgeom-file-formats.md), `xgeom_from_cad.py`, `xgeom_tool.py`,
+    `xgeom_vehicle.py`, `xgeom_wing.py`, `wing_modify.py`, `tip_cap.py`, `prop_hub.py`, `blade_sections.py`,
+    `blade_extraction.py`, `Rudder_geom_extraction.py`, `_tip_cap_test.py`, `_xgeom_wing_test.py`,
+    `_xgeom_blade_test.py`. The usage examples have general names and round numbers. Thirteen of these files
+    are the same code as before, docstrings and comments apart (their syntax trees compared); the other two
+    differ in one text each (an argparse help line, a check's label).
+  - `_xgeom_files_test.py` no longer looks for a case's files in bb2/outputs: the blade with section tables is
+    made in the test, so that check runs everywhere, and the hull's round trip is SUBOFF's alone.
+  Left as they are: the bb2/ folder (the case study's own scripts), `Bezier code/` (old reference copies), the
+  docs and this log (history), and the samples' own names (SUBOFF, the MSc blade, the wind-tunnel rudder: the
+  repo's public examples). pipeline_config.DATA_DIR is a campaign's setting, not a name of the code: a
+  campaign in a folder of its own (--root) needs no edit of it. docs/module-map.md has the rule (Before
+  handing a change over, 6).
+  For the web app: nothing changes (no name, key, file or preview() entry of its interface; cad_output_paths
+  and para.py's written file are the pipeline's).
+  Tests: files 60 with the window (the blade with section tables made in the test; the three checks on a
+  case's own files gone), blade 89, workflow 27, kernel 27, tip_cap 44, airfoils 15, rudder_param 54, hull 70,
+  wing 80, tool 84 with the window, relations 137, rudder_modify 150, hull_modify 17; the contract test passes
+  (273). In the Rudder folder: tool 83, tip_cap 44, rudder_param 54, kernel 27. The CAD is not built again:
+  the modules that build it are the same code.
 
 ## Next steps
 

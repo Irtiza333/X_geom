@@ -374,14 +374,14 @@ def test_hub(tmp, table):
     print("\nthe hub (prop_hub.py): the cone with its rounded nose, the design, the files, the CAD part")
     import dataclasses
     from prop_hub import HubProfile
-    S = 18.348                                              # BB2's drawing F6, model scale mm to full scale
+    S = 18.348                                              # a hub as a drawing gives it: model scale mm to full
     hp = HubProfile(0.5 * 86.9 * S, 138.0353, 85.5 * S, x_base=-31.4 * S)
     k = (0.5 * 86.9 * S - 0.5 * 45.9 * S) / (46.0 * S)       # the drawing's cone: through the split radius
     sin_a = k / np.hypot(1.0, k)
-    rho = (0.5 * 86.9 * S / k - 85.5 * S) * sin_a / (1.0 - sin_a)          # bb2_build's sphere through the tip
+    rho = (0.5 * 86.9 * S / k - 85.5 * S) * sin_a / (1.0 - sin_a)          # the sphere through the tip, by hand
     x = np.array([hp.x_base, hp.x_base + 46.0 * S, hp.x_tangent, 0.5 * (hp.x_tangent + hp.x_tip), hp.x_tip])
-    check("BB2's F6 hub (base 797.2, top 138.0, 1568.8 mm): the drawing's cone (its radius at the split) and "
-          "bb2_build.py's nose sphere, tangent to the cone through the tip; the radius along it",
+    check("a conic hub from a drawing (base 797.2, top 138.0, 1568.8 mm): the drawing's cone (its radius at the "
+          "split) and the nose sphere worked out by hand, tangent to the cone through the tip; the radius along it",
           [hp.slope / k, hp.rho / rho, hp.radius(x[1]) / (0.5 * 45.9 * S), hp.radius(x[0]) / hp.base,
            hp.radius(x[2]) / hp.top, hp.radius(x[4]), hp.radius(x[3]) < hp.top, hp.radius(hp.x_tip + 1.0),
            hp.outline(60)[-1, 1], hp.scaled(0.001).rho / rho * 1000.0], [1, 1, 1, 1, 1, 0, 1, 0, 0, 1], 1e-6)

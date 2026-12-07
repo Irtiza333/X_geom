@@ -55,12 +55,12 @@ def training_data_files(before_round=None, data_dir=None):
 
 
 def cad_output_paths(case_id, geometry_dir=None):
-    """Per-case geometry files (ORCA coordinates, IGES, optional STL)."""
+    """Per-case geometry files (the blade's section points, IGES, optional STL)."""
     case_id = int(case_id)
     folder = Path(geometry_dir) if geometry_dir is not None else ROOT / "geometry" / INITIAL_TAG
     return {
         "dir": folder,
-        "orca_dat": folder / f"ORCA{case_id}.dat",
+        "points_dat": folder / f"sample_blade{case_id}.dat",
         "iges": folder / f"sample_blade{case_id}.iges",
         "stl": folder / f"sample_blade{case_id}.stl",
     }

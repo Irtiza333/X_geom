@@ -200,3 +200,6 @@ nine (`control.py`, `match_rudder_section.py`, `replica_funcs.py`, `retruncate.p
 4. A `progress.md` entry. If a key, a method, a `preview()` entry or a module name changed: a **Breaking**
    entry and a word to Eddie (`docs/keeping-interfaces-stable.md`).
 5. A new module: a line in this map, and a mention in `progress.md` so the web app copies it.
+6. No case's name in a general module (6 Dec 2026): its file names, keys, comments, examples and test labels are
+   general, or name the public samples (SUBOFF, the MSc blade, the wind-tunnel rudder). A case study's names
+   stay in its own folder (`bb2/`).

@@ -5,7 +5,7 @@ The propeller hub of the XGeom blade, in two forms:
 
   cylinder   the DRDC hub of hub_new: the radius of the blade root ring, a
              height, centred at x = 0 (the generator line); flat ends.
-  cone       (13 Nov 2026, the user's request, the hub of BB2's drawing F6)
+  cone       (13 Nov 2026, the user's request: a hub as a drawing gives it)
              a cone from the base radius, the larger end upstream at the base
              plane x_base, to the top radius, closed there by a rounded nose:
              the sphere tangent to the cone that passes through the tip on the
@@ -31,7 +31,7 @@ The frame is the blade frame (para.py, X_CAD_new): x the axis, downstream
 positive, the hub's base upstream of its tip. Units are the caller's: the
 design holds metres, the CAD millimetres (HubProfile.scaled).
 
-    hub = HubProfile(0.7972, 0.1380, 1.5688, x_base=-0.5761)     # m: BB2's hub
+    hub = HubProfile(0.80, 0.14, 1.57, x_base=-0.58)             # m: base and top radii, height, base x
     hub.radius(x)                 the hub's radius at x (0 outside the hub)
     hub.outline(n)                (x, r) along the profile, the base to the tip
     hub.nose                      (x of the sphere's centre, its radius)

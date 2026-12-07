@@ -211,15 +211,23 @@ def test_blade(tmp):
                                                                                              h.space.names)
                                                                      if n.startswith("chord.v"))], [2, 0, 1, 1, 0.1],
           0)
-    bb2 = os.path.join("bb2", "outputs", "bb2_blade.txt")
-    if os.path.exists(bb2):
-        lb = BM.load_component(bb2)
-        pb = BM.write_component(os.path.join(tmp, "bb2.txt"), lb.params, lb.design, lb.space, {}, "bb2", lb.notes,
-                                lb.extra)
-        lb2 = BM.load_component(pb)
-        check("BB2's blade: its section_tables kept (a path that finds the file), its notes",
-              [os.path.exists(XF.resolve(lb2.extra["section_tables"], tmp)), lb2.notes == lb.notes,
-               len(lb.notes) >= 2], [1, 1, 1], 0)
+    sub = os.path.join(tmp, "with_tables")                               # a blade with a section shape per r/R,
+    os.makedirs(sub)                                                     # its tables in the file's own folder
+    with open(os.path.join(HERE, "airfoil_data_fixed.csv")) as fh:
+        tab = fh.read()
+    tables = os.path.join(sub, "tables.dat")
+    with open(tables, "w") as fh:
+        fh.write("".join(f"# r/R {r}\n{tab}" for r in (0.2, 0.6, 1.0)))
+    pt = dataclasses.replace(ld.params, section_tables=tables)
+    lb = BM.load_component(BM.write_component(os.path.join(sub, "tabled.txt"), pt, ld.design, ld.space, {}, "tabled",
+                                              ["a blade with section tables", "a second note"]))
+    pb = BM.write_component(os.path.join(tmp, "tabled.txt"), lb.params, lb.design, lb.space, {}, "tabled", lb.notes,
+                            lb.extra)
+    lb2 = BM.load_component(pb)
+    check("a blade with section tables, written into another folder: its section_tables kept (a path that finds "
+          "the file), its notes",
+          [os.path.exists(XF.resolve(lb2.extra["section_tables"], tmp)), lb2.notes == lb.notes,
+           len(lb.notes) >= 2], [1, 1, 1], 0)
 
 
 def test_planar(tmp):
@@ -272,9 +280,7 @@ def test_planar(tmp):
 def test_hull(tmp):
     print("\nthe hull (hull_modify)")
     suboff = HM.write_params(os.path.join(tmp, "suboff_hull_table.txt"), HM.suboff_params())   # SUBOFF's stations
-    for src in (suboff, os.path.join("bb2", "outputs", "bb2_hull_table.txt")):
-        if not os.path.exists(src):
-            continue
+    for src in (suboff,):
         ld = HM.load_component(src)
         vals = ld.space.values(ld.design)
         vals.update({"nose": 1.05 * vals["nose"], "middle": 0.9 * vals["middle"], "tail_r.N2": 2.2})
