@@ -57,7 +57,7 @@ Vehicle tab. Each component is an adapter class that the window drives through t
 | `cad_kernel.py` | The CAD kernel (27 Nov 2026, Eddie's request): the one module that calls OpenCascade, pythonocc-core or cadquery-ocp. Plain data in (points, pole grids, knots, numbers, paths), shapes out as opaque handles: edges (straight, arcs, B-spline), a curve through points, wires, faces (planar, on a cylinder), B-spline surfaces (rational too) and their faces, lofts, sewing (a shell, or a solid), compounds, box, cylinder, revolve, prism, moves and mirror images, a solid made again with its faces in another order, common, cut and fuse (two shapes, or many in one boolean), merging same-domain faces, measures (sub-shapes, free boundaries, points along an edge or on a surface, the kind of a face's surface, volume, area and centroid, validity, bounding box, triangles), STEP and IGES. Its function list is the seam a browser build reimplements. xcad_loft, X_CAD_new, prop_hub, vehicle_cad, wing_modify and hull_modify are on it; the extraction modules (and bb2's scripts, some tests) still reach OpenCascade through its binding helpers (`_occ`, `_static`, `_topods`) until they move | both, web | kernel, tool, wing, hull, blade, hull_modify, hull_eq, tip_new |
 | `xcad_loft.py` | The solid through section loops (XCAD files): four patches along the span, the tip patch over the cap, the flat root; two lofts joined at a section (`loft_split`); half bodies; STEP and IGES (through cad_kernel, whose functions it keeps under their old names) | both | tool, wing, hull, hull_modify, hull_eq |
 | `temp_rudder_cad.py` | A stopgap: the CAD of a file of modified sections with the original above them, as two lofts joined at H (the modified part, the unmodified part); sections of any number of points put onto the original's layout | both | tool |
-| `X_CAD_new.py` | The MSc blade's CAD by the DRDC five-surface method (supersedes `X_CAD.py`); OpenCascade through cad_kernel, so either binding | X_geom | tip_new, blade, kernel |
+| `X_CAD_new.py` | The MSc blade's CAD by the DRDC five-surface method (supersedes `X_CAD.py`); OpenCascade through cad_kernel, so either binding; a grid's row parameters when the grids carry them (the lines of the planform, 8 Dec 2026) | X_geom | tip_new, blade, kernel |
 | `X_CAD.py` | The original loft-and-cap blade CAD, kept | X_geom | none |
 | `iges_writer_new.py` | A minimal IGES 5.3 writer for B-spline surfaces | X_geom | none |
 
@@ -67,8 +67,9 @@ The DRDC blade pipeline (DRDC TM 2013-177 and -178), which the blade builds on:
 | --- | --- | --- | --- |
 | `x_blade_new.py` | The MSc blade's geometry on the DRDC blade surface (replaces `x_blade.py`'s CAD path) | X_geom, web | blade, hub_center, tip_new |
 | `blade_surface_new.py` | The smooth global blade surface b(xi, eta) | X_geom | through blade_modify |
-| `tip_surfaces_new.py` | The blade split into its five surfaces | X_geom | hub_center, tip_new |
-| `blade_cuts_new.py` | Blade cuts by planes through three points (Sec. 6) | X_geom | through tip_surfaces_new |
+| `tip_surfaces_new.py` | The blade split into its five surfaces: along blade cuts, or along lines of its planform when a cut cannot be traced or the cuts' CAD leaves the blade (8 Dec 2026), rows added where it is still off; `surface_error`, how far the CAD lies from the blade, both ways | X_geom | hub_center, tip_new |
+| `blade_cuts_new.py` | Blade cuts by planes through three points (Sec. 6); traced strictly, a cut that cannot be traced is a `CutError` | X_geom | through tip_surfaces_new |
+| `tip_lines_new.py` | The five surfaces along lines of the blade's planform (8 Dec 2026): the lay-out for the blades planes cannot cut, in closed form | X_geom | tip_new |
 | `tip_smoothing_new.py` | Sampling and smoothing of the cuts (Sec. 7) | X_geom | through tip_surfaces_new |
 | `hub_new.py` | The per-blade hub sector (Sec. 10) | X_geom | hub_center |
 | `para.py` | The MSc blade's sections from its distributions (para.py's section tables), every station at its own skew (the root too, since 4 Dec 2026) | X_geom | airfoils, blade |

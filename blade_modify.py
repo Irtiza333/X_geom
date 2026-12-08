@@ -1752,7 +1752,14 @@ def write_cad(out_dir, case, design, params, settings=None):
     IGES has them, so a mesher takes each as its own model; 27 Nov 2026). The settings' 'solids' (the Vehicle
     CAD, which fuses the parts): solids for the 1/Z sector with the cylindrical hub too. X_CAD names its file
     from an integer case id (pipeline_config.cad_output_paths), so it writes into a folder of its own, the file
-    is moved out of it and the folder removed (also when X_CAD fails)."""
+    is moved out of it and the folder removed (also when X_CAD fails).
+    The blade's five surfaces follow blade cuts, or lines of its planform when a cut cannot be traced or the
+    cuts' surfaces lie too far off the blade (tip_surfaces_new.build_drdc_grids, 8 Dec 2026); the outcome says
+    which (surface_rows: 'cuts' or 'lines'; surface_why: what sent it to the lines; surface_refined: what was
+    added there) and how far the surfaces lie from the blade, or the blade's outline from their edges, at
+    most (surface_error_mm). A blade whose
+    surfaces cannot be brought within the tolerance (TipConfig.fit_tol of the diameter) gets no CAD:
+    ValueError."""
     import tempfile
     import time
     from tip_surfaces_new import TipConfig, build_drdc_grids
@@ -1768,6 +1775,9 @@ def write_cad(out_dir, case, design, params, settings=None):
     tmp = tempfile.mkdtemp(prefix="x_cad_", dir=out_dir)
     iges, step = os.path.join(out_dir, f"{case}.iges"), os.path.join(out_dir, f"{case}.step")
     out = {"cad_paths": {"iges": iges, "step": step}, "part": part, "blades": k, "hub": design.hub.describe()}
+    meta = grids["meta"]
+    out.update(surface_rows=meta["rows"], surface_error_mm=1000.0 * meta["fit_error"], surface_why=meta["why"],
+               surface_refined=list(meta["refined"]))
     try:
         shape = X_CAD(grids, 0, output_dir=tmp, hub=st.get("hub", True) and not solids, hub_height=design.hub_height,
                       hub_center=design.hub_front + 0.5 * design.hub_height, n_blades=params.blades)

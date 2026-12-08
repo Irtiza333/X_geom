@@ -23,6 +23,14 @@ points lie exactly on the blade, so sampled cut points are exact surface
 points regardless of spline fit error.
 
 xi is CONTINUOUS along a half (it may leave [0, 1]; BladeSurface.b wraps).
+
+A plane through three points of a blade need not cut it in one curve from x0 over x1 to x2: on a blade whose
+outline turns back on itself (a tip swept round by a sharp change of skew or rake) the plane meets the edge
+more than once, x1 lies on another branch of the intersection than x0, and the march from x0 goes round its own
+branch without ever reaching x1. trace_cut(strict=True) says so (CutError) as soon as a half has run four times
+the straight distance to its end, or used up its steps, in both directions; without strict it returns whatever
+the march left, as it always did. tip_surfaces_new.build_drdc_grids then lays the surfaces out along lines of
+the blade's planform instead (tip_lines_new.py), which exist for any blade (8 Dec 2026).
 """
 
 import numpy as np
@@ -33,6 +41,12 @@ ALPHA_MAX = 6.0e-3      # Eq. 23 maximum parameter-space step (report: 3e-3;
 ALPHA_FRAC = 0.99       # Eq. 23 shrink factor (min step = ALPHA_MAX/100)
 ETA_NEAR_TIP = 0.90     # edge points at/above this eta use the near-tip
                         # marching strategy (stage march + eta continuation)
+WANDER = 4.0            # strict: a half that has run this many times the
+                        # straight distance to its end is not a cut to it
+
+
+class CutError(RuntimeError):
+    """The plane does not cut the blade in a curve from x0 over the edge point to x2 (trace_cut, strict)."""
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +196,7 @@ def _tangent(blade, p, nhat):
 # half-cut marching
 # ---------------------------------------------------------------------------
 def _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
-                max_steps=None, flip_initial=False):
+                max_steps=None, flip_initial=False, limit=None):
     """March along the cut from p_from to p_to. The Eq. 23 step size shrinks
     as |b - x_ref| approaches |x_edge - x_ref| (dense sampling at the edge).
 
@@ -191,6 +205,9 @@ def _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
     the very first step aims at the target. Re-aiming every step can make
     the march oscillate when the intersection curve bends away from the
     straight line to the target.
+
+    limit (strict tracing): the length in space (m) beyond which the march is
+    not a cut to its target; CutError then, and when the steps run out.
     """
     if max_steps is None:
         max_steps = int(60.0 / ALPHA_MAX)
@@ -199,6 +216,7 @@ def _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
     tgt = np.array(p_to, dtype=float)
     pts = [p.copy()]
     prev_dir = None
+    path, last = 0.0, None
 
     # If the half-cut ends (or starts) on the closed-tip fold (eta = 1), the
     # parameter-space curve terminates ON the eta boundary, where clamped
@@ -226,7 +244,15 @@ def _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
             t_hat = -t_hat
 
         eta = float(np.clip(p[1], blade.eta_min, 1.0))
-        frac = min(np.linalg.norm(blade.b(p[0], eta) - x_ref) / L, 1.0)
+        here = blade.b(p[0], eta)
+        frac = min(np.linalg.norm(here - x_ref) / L, 1.0)
+        if limit is not None:
+            if last is not None:
+                path += float(np.linalg.norm(here - last))
+                if path > limit:
+                    raise CutError(f"a blade cut runs {path / L:.1f} times the distance to its end "
+                                   f"without reaching it")
+            last = here
         alpha = ALPHA_MAX * max(1.0 - ALPHA_FRAC * frac, 1.0e-3)
         if d_tgt <= max(alpha, 1.0e-6):
             break
@@ -242,6 +268,9 @@ def _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
         prev_dir = step
         pts.append(p_new.copy())
         p = p_new
+    else:
+        if limit is not None:
+            raise CutError(f"a blade cut does not reach its end in {max_steps} steps")
 
     pts.append(tgt.copy())
     return np.array(pts)
@@ -252,7 +281,7 @@ def _path_len(params):
 
 
 def _best_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
-               detour_factor=2.5):
+               detour_factor=2.5, limit=None):
     """March a half-cut, self-correcting the initial direction.
 
     An intersection curve is a closed loop, so from any point there are two
@@ -263,14 +292,23 @@ def _best_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
     path is kept. This is what previously produced a single grossly
     oversized cut row near the leading edge, and with it a large spurious
     lobe on the exported surface.
+
+    limit (strict tracing, _march_half): a first attempt that gives up is the
+    long way round; CutError when the other way gives up too.
     """
     straight = np.linalg.norm(np.asarray(p_to, dtype=float)
                               - np.asarray(p_from, dtype=float))
-    seg = _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol)
-    if _path_len(seg) <= detour_factor * max(straight, 1e-12):
+    try:
+        seg = _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
+                          limit=limit)
+    except CutError:
+        seg = None
+    if seg is not None and _path_len(seg) <= detour_factor * max(straight, 1e-12):
         return seg
     seg2 = _march_half(blade, p_from, p_to, x_ref, x_edge, nhat, tol,
-                       flip_initial=True)
+                       flip_initial=True, limit=limit)
+    if seg is None:
+        return seg2
     return seg2 if _path_len(seg2) < _path_len(seg) else seg
 
 
@@ -323,7 +361,7 @@ def _newton_xi_at_eta(blade, xi_seed, eta, x0, nhat, tol, window=0.06):
 
 
 def _march_to_fold(blade, p_side, p_fold, x_side, x_fold, nhat, tol,
-                   switch_frac=0.08, n_climb=60):
+                   switch_frac=0.08, n_climb=60, limit=None):
     """Trace a half-cut whose edge point lies AT or NEAR the blade tip.
 
     Near the tip the parameter-space cut becomes a needle-like spike (the
@@ -336,7 +374,7 @@ def _march_to_fold(blade, p_side, p_fold, x_side, x_fold, nhat, tol,
     up to the edge's own eta, solving for xi with a Newton/bisection at each
     eta (stage 2; TM 2013-178 Eq. 21 applied systematically). Works for an
     edge exactly on the fold (eta = 1) and for one just below it.
-    Returns points ordered side -> edge.
+    Returns points ordered side -> edge. limit: as _march_half's.
     """
     L = max(np.linalg.norm(x_fold - x_side), 1e-300)
     eta_target = float(np.clip(p_fold[1], blade.eta_min, 1.0))
@@ -346,9 +384,17 @@ def _march_to_fold(blade, p_side, p_fold, x_side, x_fold, nhat, tol,
     pts = [p.copy()]
     prev_dir = None
     max_steps = int(60.0 / ALPHA_MAX)
+    path, last = 0.0, None
     for _ in range(max_steps):
         eta = float(np.clip(p[1], blade.eta_min, 1.0))
         b_here = blade.b(p[0], eta)
+        if limit is not None:
+            if last is not None:
+                path += float(np.linalg.norm(b_here - last))
+                if path > limit:
+                    raise CutError(f"a blade cut near the tip runs {path / L:.1f} times the distance "
+                                   f"to its end without reaching it")
+            last = b_here
         if np.linalg.norm(b_here - x_fold) < switch_frac * L:
             break
         t_hat = _tangent(blade, p, nhat)
@@ -372,6 +418,9 @@ def _march_to_fold(blade, p_side, p_fold, x_side, x_fold, nhat, tol,
         prev_dir = step
         pts.append(p_new.copy())
         p = p_new
+    else:
+        if limit is not None:
+            raise CutError(f"a blade cut near the tip does not reach its end in {max_steps} steps")
 
     # stage 2: eta-continuation up the near-tip spike to the edge's eta
     eta0 = float(pts[-1][1])
@@ -390,7 +439,8 @@ def _march_to_fold(blade, p_side, p_fold, x_side, x_fold, nhat, tol,
     return np.array(pts)
 
 
-def trace_cut(blade, p0, p_edge_a, p2, p_edge_b=None, tol_factor=1.0e-8):
+def trace_cut(blade, p0, p_edge_a, p2, p_edge_b=None, tol_factor=1.0e-8,
+              strict=False):
     """Trace the blade cut through three points given in parameter space.
 
     p0       : (xi, eta) of x0 on the starting side
@@ -401,6 +451,10 @@ def trace_cut(blade, p0, p_edge_a, p2, p_edge_b=None, tol_factor=1.0e-8):
                when the cut crosses the closed-tip fold (xi jumps to 1-xi)
                or when a different periodic branch is convenient. Defaults
                to p_edge_a.
+    strict   : CutError when the plane does not cut the blade in a curve from
+               x0 over the edge point to x2 (a half that wanders: WANDER), and
+               not whatever the march left. The cut of a plane that does is
+               the same either way.
     """
     if p_edge_b is None:
         p_edge_b = p_edge_a
@@ -425,12 +479,18 @@ def trace_cut(blade, p0, p_edge_a, p2, p_edge_b=None, tol_factor=1.0e-8):
     # follow (it exhausts its step budget in EITHER direction, so the
     # short-path retry cannot rescue it either).
     near_tip = float(p_edge_a[1]) >= ETA_NEAR_TIP
+    lim_a = WANDER * float(np.linalg.norm(x1 - x0)) if strict else None
+    lim_b = WANDER * float(np.linalg.norm(x1 - x2)) if strict else None
     if near_tip:
-        seg_a = _march_to_fold(blade, p0, p_edge_a, x0, x1, nhat, tol)
-        seg_b = _march_to_fold(blade, p2, p_edge_b, x2, x1, nhat, tol)[::-1]
+        seg_a = _march_to_fold(blade, p0, p_edge_a, x0, x1, nhat, tol,
+                               limit=lim_a)
+        seg_b = _march_to_fold(blade, p2, p_edge_b, x2, x1, nhat, tol,
+                               limit=lim_b)[::-1]
     else:
-        seg_a = _best_half(blade, p0, p_edge_a, x0, x1, nhat, tol)
-        seg_b = _best_half(blade, p_edge_b, p2, x2, x1, nhat, tol)
+        seg_a = _best_half(blade, p0, p_edge_a, x0, x1, nhat, tol,
+                           limit=lim_a)
+        seg_b = _best_half(blade, p_edge_b, p2, x2, x1, nhat, tol,
+                           limit=lim_b)
 
     return BladeCut(blade,
                     _half_spline_knots(blade, seg_a),

@@ -590,6 +590,14 @@ class BladeAdapter(REL.AdapterRelations):
             out["report"].append(f"  CAD ({what}; hub {cad['hub']}): grids {cad['grid_seconds']:.1f} s, faces and "
                                  f"IGES {cad['cad_seconds']:.1f} s: {cad['cad_paths']['iges']}, "
                                  f"{cad['cad_paths']['step']}")
+            lines = cad["surface_rows"] == "lines"
+            out["surface"] = {"rows": cad["surface_rows"], "error_mm": round(cad["surface_error_mm"], 4),
+                              "why": cad["surface_why"], "refined": cad["surface_refined"]}
+            out["report"].append(
+                f"  the blade's surfaces within {cad['surface_error_mm']:.2f} mm of the blade"
+                + (f"; laid out along lines of its planform, not blade cuts ({cad['surface_why']})"
+                   + (f", refined: {'; '.join(cad['surface_refined'])}" if cad["surface_refined"] else "")
+                   if lines else " (blade cuts)"))
             if "valid" in cad:
                 out["report"].append(f"  solid {'valid' if cad['valid'] else 'NOT valid'}, "
                                      f"{cad['volume_mm3'] / 1e3:.2f} cm^3, {cad['faces']} faces"
@@ -611,6 +619,8 @@ class BladeAdapter(REL.AdapterRelations):
                                + (f", solid {'valid' if cad['valid'] else 'NOT valid'}" if "valid" in cad else "")
                                + (", the hub as NURBS surfaces" if nurbs else "")
                                + (", its faces NOT in the usual order" if cad.get("faces_in_order") is False else "")
+                               + f", surfaces within {cad['surface_error_mm']:.2f} mm of the blade"
+                               + (" along lines of its planform" if lines else "")
                                + "); OCC viewer shows it"
                                + (f" (warning: {res['warnings'][0]})" if res["warnings"] else ""))
             return out

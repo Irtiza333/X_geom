@@ -1466,6 +1466,76 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   wing 80, tool 84 with the window, relations 137, rudder_modify 150, hull_modify 17; the contract test passes
   (273). In the Rudder folder: tool 83, tip_cap 44, rudder_param 54, kernel 27. The CAD is not built again:
   the modules that build it are the same code.
+- A blade's CAD that follows the blade, whatever its shape (8 Dec 2026; the user, with two pictures of a
+  campaign's blades whose tips were ripples, ridges and a sheet flying out: "why are these failures
+  happening? ... we should 100% add a check for cases like these ... The robustness should be able to handle
+  any type of blades"). His round 0: 50 samples of a 34-variable set-up (D 5 m; all six curves free over the
+  default bounds), 48 CADs accepted, 2 refused (the solid not valid).
+  - What was wrong: in 25 of the 50 CADs the tip surface lay 130 to 420 mm off the blade (23 of them accepted:
+    the solid was closed and valid, and nothing compared the surfaces with the blade); 14 more were 5 to 24
+    mm off it, measured both ways (below).
+  - Why. The tip surface's rows, and the strips' upper rows, are blade cuts (TM 2013-178 Sec. 6): the curve a
+    plane through three points leaves on the blade, traced by marching from each side to the edge point.
+    When the tip changes shape sharply the plane meets the outer blade in more than one piece, and the march
+    from one side never reaches the edge point: it runs round its own piece until its steps run out, and the
+    row sampled from it holds points from all over the blade (up to 50 times as long as the distance between
+    its ends). Here: every design whose skew changes by more than 17 deg between r/R 0.8 and the tip (up to
+    40 deg), about half of those between 9 and 17 deg, and below 9 deg one only, whose chord narrows to 0.11 D
+    at r/R 0.8 and widens to 0.23 D at the tip. The 5 to 24 mm were rows too far apart (0.1 m, delta_c
+    0.02 D) where the blade bends fast: its edges just above the root, the outline near the tip. The MSc
+    code had not met it: its campaigns with this CAD varied pitch and chord alone, Prop_hull's whole blade
+    kept the other curves within 25% of the original's, and the loft of before (x_blade with X_CAD) needs no
+    planes. (The MSc blade's own skew changes by 16 deg over the outer fifth: the 17 deg is this
+    campaign's, not a rule.)
+  - `blade_cuts_new.trace_cut(strict=True)`: CutError when a half runs four times the straight distance to
+    its end, or uses up its steps, both ways round. The cuts of a blade that can be cut are the same.
+  - `tip_surfaces_new.build_drdc_grids` traces the cuts strictly (the tip's first, from the tip outwards; the
+    order changes no row) and measures the CAD against the blade both ways (`surface_error`): in every cell
+    of every grid, the bicubic surface's middle projected on the blade and the blade point the cell should
+    cover projected on the surface (the worst cells at eight more points), and the blade's outline against the
+    surfaces' edges. The second direction matters: where the outline bends between two rows the CAD cuts
+    across it, inside the blade's thin edge, and leaves part of the blade out while it lies near the blade all
+    along (36 mm at a hooked tip whose surfaces were within 0.7 mm of the blade; 6.7 mm on a face beside
+    the edge of another, whose surfaces were within 4.7 mm). When a cut fails, or the CAD is more
+    than TipConfig.fit_tol (0.001 D: 5 mm here, 1.4 mm on the MSc blade) off the blade either way, the same five
+    surfaces are laid out along lines of the blade's planform (`tip_lines_new.py`, new: curves in station along
+    the chord and radius, in closed form, so they exist for any blade), and rows are added where the CAD is
+    still off (the row intervals there halved, graded so neighbours differ by at most 2:1; TipConfig.refine
+    passes, 8 at most) or the points across the edges doubled. A blade no lay-out brings within fit_tol gets
+    no grids: ValueError, no CAD, the reason in the round's rejected list. TipConfig.rows: 'auto' (default),
+    'cuts' (as before), 'lines'. The grids' meta has rows, why, fit_error, fit_outline, fit_where, fit_tol,
+    refined, params (each grid point's (xi, eta)) and, for the lines, uv: each grid's row and column
+    parameters, which `X_CAD_new.X_CAD` now gives its surface (rows spaced unevenly would overshoot with even
+    ones); grids without uv (the blade cuts') get the surfaces of before. The same faces, the same edges
+    between them: a mesh script sees no difference.
+  - The check the user asked for is this measure: every CAD within 0.001 D of the blade both ways, or no CAD.
+    `blade_modify.write_cad` returns surface_rows, surface_error_mm, surface_why, surface_refined; the blade's
+    build reports them and its message ends "surfaces within x mm of the blade" (" along lines of its planform"
+    when they are); `<case>_cad.json` has 'surface'. `xgeom_headless.CHECKS` is 4: a round's accepted CADs of
+    before are checked and built again.
+  - His 50 samples: 11 keep their blade cuts (grids the same as before, bit for bit; 1.7 to 4.9 mm from the
+    blade either way); 39 go to the lines, 25 because a cut cannot be traced and 14 because the cuts' CAD was
+    5.2 to 24.1 mm off the blade (most of them at the outline, beside the strips' edges near the root); every
+    one within 5 mm either way (largest 4.96, median 3.5 mm), the lines with 18 to 30 rows on the strips and 15
+    to 46 on the tip, after at most 4 passes. A brute-force check (dense samples of the blade and of the CAD's
+    surfaces, nearest neighbours, both ways; it over-reads by up to about 1.5 mm) on the ten cases nearest the
+    tolerance and on the hooked tips gave 1.5 to 4.9 mm, except one: case 11, 6.5 mm (exact) from its face
+    beside the leading edge near the tip to the CAD, which is what the cells' second direction now finds and
+    refines away (brute force: 4.7 and 4.8 mm now). The grids take 2 to 43 s a case, 17 minutes for the 50 (83
+    before; two at a time on two cores). All 50 CADs built in the cloud through xgeom_headless.py: valid, ten
+    faces each, cases 20 and 25 too.
+  - The MSc blade, its cone hub's and its trimmed root's grids are the same as before, bit for bit (within
+    0.59 mm of the blade, its outline 0.84 mm from the edges); `_cad_compare.py`'s cases and reference/ are
+    unchanged.
+  - On a tip that turns sharply the lines' rows fan round the tip: the row through it turns back on its
+    neighbours, which `reversals` in the meta counts (no cell folds over: each cell's normal agrees with the
+    blade's).
+  Not changed: the blade surface (blade_surface_new, blade_sections), the hub. For the web app:
+  `tip_lines_new.py` is a new module (the copy list); TipConfig has three new fields with defaults; no key,
+  file or preview() entry changed. Tests: tip_new (the lay-out along lines on the MSc blade and on it with the
+  tip swept round 70 deg, which planes cannot cut; a row moved 5 mm off found; a tolerance out of reach
+  refused), blade 90 with --cad (the outcome's surface keys; the swept tip's CAD along lines, valid, 8
+  faces), workflow 27, hub_center, files 60, tool 84, the contract test (273, the two notes of before).
 
 ## Next steps
 

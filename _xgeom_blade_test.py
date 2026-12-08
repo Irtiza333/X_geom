@@ -1129,6 +1129,33 @@ def test_cad(tmp, table):
           [os.path.exists(out["cad_paths"]["iges"]), n, BRepCheck_Analyzer(shape).IsValid(),
            not any(f.startswith("x_cad_") for f in os.listdir(tmp)), (x1 - x0) / 800.0], [1, 8, 1, 1, 1], 2e-3)
 
+    # how the five surfaces were laid out, and how near the blade they are (8 Dec 2026)
+    check("the outcome says how the blade's five surfaces follow it: along blade cuts, within the tolerance of "
+          "0.001 D (1.4 mm) of the blade either way, nothing added (tip_surfaces_new.surface_error)",
+          [out["surface_rows"] == "cuts", out["surface_why"] is None, out["surface_refined"] == [],
+           0.0 < out["surface_error_mm"] < 1.4], [1, 1, 1, 1], 0)
+    hooked = design.copy()                                 # the tip swept round 70 deg over the last 15% of the radius
+    c = hooked.curves["skew"]                              # (the file's own skew: its rows)
+    hooked.curves["skew"] = BM.FileCurve(np.array(c.r, dtype=float), np.array(c.v, dtype=float)
+                                         - 70.0 * np.clip((np.array(c.r, dtype=float) - 0.85) / 0.15, 0.0, None) ** 2)
+    t0 = time.time()
+    out_h = BM.write_cad(tmp, "cad_hook", hooked, p)
+    rd = STEPControl_Reader()
+    rd.ReadFile(out_h["cad_paths"]["step"])
+    rd.TransferRoots()
+    shape_h = rd.OneShape()
+    n_h, ex = 0, TopExp_Explorer(shape_h, TopAbs_FACE)
+    while ex.More():
+        n_h += 1
+        ex.Next()
+    print(f"       the swept tip: {time.time() - t0:.0f} s; {out_h['surface_why']}; within "
+          f"{out_h['surface_error_mm']:.2f} mm, refined: {out_h['surface_refined'] or 'nothing'}")
+    check("a tip swept round 70 deg, which planes cannot cut (a cut never reaches its edge point; it left a tip "
+          "surface of sheets and ripples): the same five surfaces along lines of the planform, within the "
+          "tolerance of the blade; 8 faces, valid",
+          [out_h["surface_rows"] == "lines", "blade cut" in str(out_h["surface_why"]),
+           0.0 < out_h["surface_error_mm"] < 1.4, n_h, BRepCheck_Analyzer(shape_h).IsValid()], [1, 1, 1, 8, 1], 0)
+
     # the six curves backed out of that CAD (blade_extraction.py): the design's own, para.py's model
     import blade_extraction as BX
     t0 = time.time()

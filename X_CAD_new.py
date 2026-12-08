@@ -153,6 +153,18 @@ def _apply_orientation(grid, name):
     return np.ascontiguousarray(g)
 
 
+def _oriented_params(uv, name):
+    """A grid's (u, v) parameters after _apply_orientation's flips and
+    transpose."""
+    u, v = (np.asarray(a, dtype=float) for a in uv)
+    fr, fc, tr = ORIENTATIONS.get(name, (False, False, False))
+    if fr:
+        u = 1.0 - u[::-1]
+    if fc:
+        v = 1.0 - v[::-1]
+    return (v, u) if tr else (u, v)
+
+
 def _trim_blade_at_hub(blade_shape, hub_radius_m, ring_x_mm):
     """Cut away the blade portion INSIDE the hub cylinder.
 
@@ -239,10 +251,15 @@ def X_CAD(grids, x1, output_dir=None, hub=True, hub_height=None,
         grid = _apply_orientation(np.asarray(grids[key], dtype=float), key)
         # the wrap grids are sampled at the clustered t_common columns; the
         # spline MUST use those same parameter values
-        v_params = None
+        u_params, v_params = None, None
         if key in ("te_strip", "le_strip", "tip") and t_common is not None:
             v_params = t_common
-        srf = grid_to_bspline_surface(grid, v_params=v_params)
+        uv = grids.get("meta", {}).get("uv", {}).get(key)
+        if uv is not None:
+            # a lay-out whose rows are spaced unevenly gives their parameters
+            # too (tip_surfaces_new, the lines of the planform; 8 Dec 2026)
+            u_params, v_params = _oriented_params(uv, key)
+        srf = grid_to_bspline_surface(grid, u_params=u_params, v_params=v_params)
         faces.append((label, CK.natural_face(srf, 1.0e-6)))
 
     if hub:

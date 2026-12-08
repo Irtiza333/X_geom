@@ -16,6 +16,23 @@ Five-surface decomposition of the blade per DRDC TM 2013-178:
 The blade root here is the open ring at r = r_root (this pipeline has no
 hub), which plays the role of the blade-hub intersection in the report.
 
+Not every blade can be cut that way (8 Dec 2026). A blade cut is the curve a
+plane through three points leaves on the blade, and on a blade whose outline
+turns back on itself (a tip swept round by a sharp change of skew or rake)
+that plane meets the edge more than once: the march along the cut never
+reaches its edge point, and the row it left held points from all over the
+blade, so the surface through the rows was a mess of sheets and ripples.
+build_drdc_grids now traces the cuts strictly (blade_cuts_new.CutError when
+one cannot be traced) and measures how far the bicubic surfaces through the
+grids lie from the blade, and the blade's outline from their edges
+(surface_error). When a cut fails, or the CAD is more than TipConfig.fit_tol
+off the blade either way, the same five surfaces are laid out along lines of
+the blade's planform instead (tip_lines_new.py), which exist for any blade,
+with rows added where the CAD is still off (and the points across the edges
+doubled) until it is within fit_tol; a blade no lay-out can follow within it
+gets no grids (ValueError). A blade whose cuts serve has the grids it always
+had.
+
 Coordinates follow blade_surface_new.BladeSurface: xi in [0,1] periodic
 (0/1 = TE, 0.5 = LE; xi < 0.5 is the para.py "lower" side, called pressure
 here), eta in [eta_min, 1]. Where a curve wraps the trailing edge, xi is
@@ -24,9 +41,10 @@ kept CONTINUOUS by letting it go negative (xi_s - 1).
 
 import numpy as np
 from dataclasses import dataclass, field
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, RectBivariateSpline
+from scipy.spatial import cKDTree
 
-from blade_cuts_new import trace_cut, BladeCut
+from blade_cuts_new import trace_cut, BladeCut, CutError
 from tip_smoothing_new import smooth_cut_samples, bspline_bump
 
 
@@ -125,6 +143,36 @@ class TipConfig:
     # the outline turns sharply and Eq. 33's uniform spacing under-resolves.
     # 0.0 = Eq. 33 exactly.
     tip_cluster: float = 0.6
+
+    # Which curves the rows follow (8 Dec 2026):
+    #   "auto"   the blade cuts; when one cannot be traced, or the surfaces
+    #            they give lie more than fit_tol off the blade, lines of the
+    #            blade's planform (tip_lines_new.py). Default.
+    #   "cuts"   the blade cuts, whatever they give (as before 8 Dec 2026).
+    #   "lines"  the lines of the planform.
+    rows: str = "auto"
+    # How far the bicubic surfaces through the grids may lie from the blade,
+    # per diameter D (surface_error; the MSc blade's lie 0.00045 D off at
+    # most, at the tip). Not applied with the Sec. 7 smoothing on (n_iter > 0),
+    # which moves the surfaces off the blade on purpose.
+    fit_tol: float = 1.0e-3
+    # lines: how many times rows (where the surfaces are off) or columns may
+    # be added to bring the surfaces within fit_tol.
+    refine: int = 8
+
+
+ROWS = ("auto", "cuts", "lines")                 # TipConfig.rows
+ROW_WANDER = 3.0       # strict: a cut's row this many times as long as the
+                       # distance between its ends is no cut (a cut's own is
+                       # 1.0 to 1.1 times it; a march that went astray, 9 to 50)
+FAR = 1.0e-4           # surface_error: a point this far (per D) off the
+                       # blade is looked at from every side
+WORST = 300            # surface_error: the cells of a grid looked at closer
+EDGE_STEP = 5.0e-5     # surface_error: the CAD's edges sampled this finely (per D)
+N_EDGE = 20000         # surface_error: points on the blade's outline
+MAX_ROWS = 480         # the lay-out along lines: rows of a family at most
+WRAP = ("te_strip", "le_strip", "tip")           # the grids sampled at t_common
+NAMES = ("te_strip", "central_pressure", "le_strip", "central_suction", "tip")
 
 
 # ---------------------------------------------------------------------------
@@ -499,23 +547,121 @@ def cross_samples(n, cluster=0.2):
 # ---------------------------------------------------------------------------
 # main builder
 # ---------------------------------------------------------------------------
-def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
-    """Build the five DRDC surface grids for a BladeSurface.
+def _split_points(blade, cfg, outline):
+    """(s_te, s_le): where the strips end on the trailing and the leading
+    edge, as fractional arclength of the outline (cfg.split_mode, or cfg.s_te
+    and cfg.s_le when given)."""
+    s_tip = outline.s_tip
+    half = min(s_tip, 1.0 - s_tip)
+    if cfg.split_mode == "eta":
+        # Sec. 4: both split points are placed at the SAME radial station,
+        # eta_top, just above the level top edge c9 (whose eta is cfg.ur[1]).
+        # Both strips then end at the same radius, so both top edges are the
+        # short spans Fig. 2 draws. s is derived from eta, per Sec. 8.
+        eta_top = (cfg.eta_top if cfg.eta_top is not None
+                   else float(cfg.ur[1]) + cfg.top_offset)
+        eta_top = float(np.clip(eta_top, blade.eta_min + 1e-4, 0.999))
+        s_te_auto = outline.s_at_eta(eta_top, 0)
+        s_le_auto = outline.s_at_eta(eta_top, 2)
+    elif cfg.split_mode == "tip":
+        m = (1.0 - cfg.tip_extent) * half
+        s_te_auto, s_le_auto = s_tip - m, s_tip + m
+    elif cfg.split_mode == "strips":
+        ell = cfg.tip_extent * half
+        s_te_auto, s_le_auto = ell, 1.0 - ell
+    else:
+        raise ValueError(f"split_mode must be 'eta', 'tip' or 'strips', "
+                         f"got {cfg.split_mode!r}")
+    s_te_split = cfg.s_te if cfg.s_te is not None else s_te_auto
+    s_le_split = cfg.s_le if cfg.s_le is not None else s_le_auto
+    if not (s_te_split < s_tip < s_le_split):
+        raise ValueError(
+            f"s_tip={s_tip:.4f} must lie between s_te={s_te_split:.4f} and "
+            f"s_le={s_le_split:.4f}; adjust the split points.")
+    return s_te_split, s_le_split
 
-    Returns dict with keys:
-      'te_strip', 'le_strip', 'tip', 'central_pressure', 'central_suction'
-        -> structured (rows, cols, 3) point arrays (metres)
-      'meta' -> dict of diagnostics (curve counts, outline data, config)
-    Shared edges between grids are identical point sets.
 
-    row_cache : optional path to a pickle file used to checkpoint traced
-    cuts and sampled rows, so an interrupted build resumes instead of
-    restarting (useful for slow environments / batch runs).
-    """
+def _curve_counts(cfg, D, L, s_te_split, s_le_split):
+    """(N, N_t): the strips' and the tip's curve counts (Eqs. 31, 49)."""
+    dc_abs = cfg.delta_c * D
+    N_t = int(round(L * (s_le_split - s_te_split) / dc_abs)) + 1
+    N = int(round(L * max(1.0 - s_le_split, s_te_split) / dc_abs)) + 1
+    return int(np.clip(N, 5, cfg.max_curves)), int(np.clip(N_t, 5, cfg.max_curves))
+
+
+def _tip_samples(cfg, N_t):
+    """Where the tip's N_t curves meet the outline between the split points,
+    0 .. 1 (Eq. 33, clustered towards both ends by cfg.tip_cluster)."""
+    # Eq. 33 sets u = (i-1)/(N_t-1), uniform, so the tip cuts are equally
+    # spaced in fractional arclength along c_LETE. That is fine where the
+    # outline is straight, but near the TE/tip and LE/tip corners it turns
+    # sharply, and equal arclength steps there are large steps in radius: the
+    # cut length ran 0.2529 -> 0.3616 (43%) between rows 0 and 1 while later
+    # rows changed by 0.2%. The tip patch is then badly under-resolved at its
+    # two ends and interpolates into a visible flare, the "tongue".
+    #
+    # tip_cluster blends the uniform Eq. 33 spacing toward a cosine
+    # distribution that packs cuts at BOTH ends, where the geometry moves
+    # fastest, and thins them in the middle, where consecutive cuts are nearly
+    # identical. This is a deliberate departure from Eq. 33; set
+    # tip_cluster = 0.0 to recover the report's uniform spacing exactly.
+    u_tip = np.linspace(0.0, 1.0, N_t)
+    if cfg.tip_cluster > 0.0:
+        w = float(np.clip(cfg.tip_cluster, 0.0, 1.0))
+        u_tip = (1.0 - w) * u_tip + w * 0.5 * (1.0 - np.cos(np.pi * u_tip))
+    return u_tip
+
+
+def _row_reversals(grids, log):
+    """{name: count} of the places where consecutive rows fold back or cross
+    (a diagnostic; logged as a warning)."""
+    out = {}
+    for name in ("te_strip", "le_strip", "tip", "central_pressure",
+                 "central_suction"):
+        steps = np.diff(grids[name], axis=0)            # (rows-1, cols, 3)
+        dots = np.sum(steps[1:] * steps[:-1], axis=-1)  # (rows-2, cols)
+        out[name] = int(np.sum(dots < 0.0))
+        if out[name]:
+            log(f"[tip_surfaces] WARNING: {name}: {out[name]} row-direction "
+                f"reversals (possible fold/crossing); inspect this grid.")
+    return out
+
+
+def _root_meta(blade):
+    """(hub_radius, root_footprint) of the grids' meta."""
+    # design hub radius (m): the hub is sized from the DESIGN root, never
+    # from the (root-extended) ring the patches actually reach
+    r_root_norm = getattr(blade, "r_root_design",
+                          getattr(blade, "r_root", None))
+    hub_radius = (None if r_root_norm is None
+                  else r_root_norm * blade.d / 2.0)
+
+    # Dense root section AT the design hub radius, ordered around the
+    # section (xi 0 -> 1, closing point not repeated). This is the curve
+    # the blade actually cuts in the hub surface, and hub_new centres the
+    # hub sector on its mid-line. It is taken from the ANALYTIC blade, not
+    # from the patch root rows, for two reasons: those rows now sit at the
+    # ROOT-EXTENDED radius (a slightly different section), and the four
+    # patches sample the section at very different densities, which would
+    # bias a mid-line measured from them.
+    if r_root_norm is None:
+        root_footprint = None
+    else:
+        xi_fp = np.linspace(0.0, 1.0, 2001)[:-1]
+        eta_fp = blade.eta_of_r(r_root_norm)
+        root_footprint = blade.b(xi_fp, np.full(xi_fp.shape, eta_fp))
+    return hub_radius, root_footprint
+
+
+def _cut_grids(blade, cfg, log, row_cache=None, strict=False):
+    """The five grids from blade cuts (TM 2013-178): build_drdc_grids' own
+    lay-out. strict: a cut that cannot be traced, or a row many times as long
+    as the distance between its ends, is a CutError and not a row of points
+    from all over the blade; the cuts of a blade that can be cut are the same
+    either way. The tip's cuts are traced first, from the tip outwards: the
+    ones that fail are found there."""
     import pickle, os
-    cfg = cfg or TipConfig()
     D = blade.d
-    log = print if verbose else (lambda *a, **k: None)
 
     _cache = {}
     if row_cache and os.path.exists(row_cache):
@@ -573,37 +719,9 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
     #            The tip cap is symmetric about the tip, as drawn in Fig. 2.
     #   "strips" equal strips: s_te = l, s_le = 1 - l.
     #            Eq. 49 then gives exactly delta_c spacing on both edges.
-    half = min(s_tip, 1.0 - s_tip)
-    if cfg.split_mode == "eta":
-        # Sec. 4: both split points are placed at the SAME radial station,
-        # eta_top, just above the level top edge c9 (whose eta is cfg.ur[1]).
-        # Both strips then end at the same radius, so both top edges are the
-        # short spans Fig. 2 draws. s is derived from eta, per Sec. 8.
-        eta_top = (cfg.eta_top if cfg.eta_top is not None
-                   else float(cfg.ur[1]) + cfg.top_offset)
-        eta_top = float(np.clip(eta_top, blade.eta_min + 1e-4, 0.999))
-        s_te_auto = outline.s_at_eta(eta_top, 0)
-        s_le_auto = outline.s_at_eta(eta_top, 2)
-        eta_te_auto = eta_le_auto = eta_top
-    elif cfg.split_mode == "tip":
-        m = (1.0 - cfg.tip_extent) * half
-        s_te_auto, s_le_auto = s_tip - m, s_tip + m
-        eta_te_auto = eta_le_auto = None
-    elif cfg.split_mode == "strips":
-        ell = cfg.tip_extent * half
-        s_te_auto, s_le_auto = ell, 1.0 - ell
-        eta_te_auto = eta_le_auto = None
-    else:
-        raise ValueError(f"split_mode must be 'eta', 'tip' or 'strips', "
-                         f"got {cfg.split_mode!r}")
-    s_te_split = cfg.s_te if cfg.s_te is not None else s_te_auto
-    s_le_split = cfg.s_le if cfg.s_le is not None else s_le_auto
+    s_te_split, s_le_split = _split_points(blade, cfg, outline)
     p_te, _ = outline.param_at_s(s_te_split)
     p_le, _ = outline.param_at_s(s_le_split)
-    if not (s_te_split < s_tip < s_le_split):
-        raise ValueError(
-            f"s_tip={s_tip:.4f} must lie between s_te={s_te_split:.4f} and "
-            f"s_le={s_le_split:.4f}; adjust the split points.")
     len_te = s_te_split * L
     len_le = (1.0 - s_le_split) * L
     imbalance = max(len_te, len_le) / max(min(len_te, len_le), 1e-12)
@@ -698,10 +816,7 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
 
     # ---- curve counts (Eqs. 31, 49) --------------------------------------
     dc_abs = cfg.delta_c * D
-    N_t = int(round(L * (s_le_split - s_te_split) / dc_abs)) + 1
-    N = int(round(L * max(1.0 - s_le_split, s_te_split) / dc_abs)) + 1
-    N_t = int(np.clip(N_t, 5, cfg.max_curves))
-    N = int(np.clip(N, 5, cfg.max_curves))
+    N, N_t = _curve_counts(cfg, D, L, s_te_split, s_le_split)
     log(f"[tip_surfaces] N_LE = N_TE = {N}, N_tip = {N_t}")
     log(f"[tip_surfaces] curve spacing: TE {len_te / max(N - 1, 1):.4f} m, "
         f"LE {len_le / max(N - 1, 1):.4f} m (delta_c = {dc_abs:.4f} m)")
@@ -736,23 +851,7 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
         f"Eq. 48 needs > {d_t_abs:.4f} m")
 
     u_rows = np.linspace(0.0, 1.0, N)
-    # Eq. 33 sets u = (i-1)/(N_t-1), uniform, so the tip cuts are equally
-    # spaced in fractional arclength along c_LETE. That is fine where the
-    # outline is straight, but near the TE/tip and LE/tip corners it turns
-    # sharply, and equal arclength steps there are large steps in radius: the
-    # cut length ran 0.2529 -> 0.3616 (43%) between rows 0 and 1 while later
-    # rows changed by 0.2%. The tip patch is then badly under-resolved at its
-    # two ends and interpolates into a visible flare, the "tongue".
-    #
-    # tip_cluster blends the uniform Eq. 33 spacing toward a cosine
-    # distribution that packs cuts at BOTH ends, where the geometry moves
-    # fastest, and thins them in the middle, where consecutive cuts are nearly
-    # identical. This is a deliberate departure from Eq. 33; set
-    # tip_cluster = 0.0 to recover the report's uniform spacing exactly.
-    u_tip = np.linspace(0.0, 1.0, N_t)
-    if cfg.tip_cluster > 0.0:
-        w = float(np.clip(cfg.tip_cluster, 0.0, 1.0))
-        u_tip = (1.0 - w) * u_tip + w * 0.5 * (1.0 - np.cos(np.pi * u_tip))
+    u_tip = _tip_samples(cfg, N_t)
 
     def sample_planar(cut, s_edge):
         """Sample one traced cut at t_common, smoothing it if within d_t of
@@ -776,6 +875,20 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
             return resampled
         return cut.xyz(t_common)
 
+    def cut_row(cut, s_edge):
+        """(points, (xi, eta)) of a traced cut at t_common. strict: a row
+        many times as long as the distance between its ends is no cut."""
+        row = sample_planar(cut, s_edge)
+        if strict:
+            mid = len(row) // 2
+            span = (np.linalg.norm(row[mid] - row[0])
+                    + np.linalg.norm(row[-1] - row[mid]))
+            length = float(np.sum(np.linalg.norm(np.diff(row, axis=0), axis=1)))
+            if length > ROW_WANDER * span:
+                raise CutError(f"a blade cut is {length / max(span, 1e-300):.0f} times as long as "
+                               f"the distance between its ends")
+        return row, cut.param(t_common)
+
     def edge_param_for(s_edge):
         """Edge parameter representations (a-side, b-side) for a cut whose
         edge point sits at outline arclength s_edge."""
@@ -791,6 +904,7 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
     def build_strip(kind):
         """kind in {'te', 'le'}: rows root->top, cols pressure->suction."""
         rows = np.empty((N, len(t_common), 3))
+        par = np.empty((N, len(t_common), 2))
         cuts = {}
         if kind == "te":
             side_p, side_s, root_arc = c5, c8, root_te
@@ -819,11 +933,13 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
                 cut = BladeCut(blade, hit["half_a"], hit["half_b"])
                 cuts[i] = (cut, s_edge)
                 rows[i] = hit["row"]
+                par[i] = cut.param(t_common)
                 continue
             pe_a, pe_b = edge_param_for(s_edge)
-            cut = trace_cut(blade, side_p(u), pe_a, side_s(u), pe_b)
+            cut = trace_cut(blade, side_p(u), pe_a, side_s(u), pe_b,
+                            strict=strict)
             cuts[i] = (cut, s_edge)
-            rows[i] = sample_planar(cut, s_edge)
+            rows[i], par[i] = cut_row(cut, s_edge)
             cache_put(key, dict(half_a=cut.half_a, half_b=cut.half_b,
                                 row=rows[i]))
 
@@ -836,36 +952,45 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
             p_tgt, _ = outline.param_at_s(s_edge)
             crv = tfi.curve(u, p_tgt)
             p = crv(t_common)
+            par[i] = p
             rows[i] = blade.b(p[..., 0],
                               np.clip(p[..., 1], blade.eta_min, 1.0))
-        return rows, cuts, j
-
-    log("[tip_surfaces] tracing TE strip ...")
-    te_rows, te_cuts, j_te = build_strip("te")
-    log("[tip_surfaces] tracing LE strip ...")
-    le_rows, le_cuts, j_le = build_strip("le")
+        return rows, par, cuts, j
 
     # ---- tip family -------------------------------------------------------
+    # Traced before the strips, from the tip outwards (8 Dec 2026): each cut
+    # is its own, so the order changes no row, and the cuts that cannot be
+    # traced are the ones near the tip.
     log("[tip_surfaces] tracing tip surface ...")
     tip_rows = np.empty((N_t, len(t_common), 3))
-    tip_rows[0] = te_rows[-1]                       # shared cut c11
-    tip_rows[-1] = le_rows[-1]                      # shared cut c12
-    for k in range(1, N_t - 1):
+    tip_par = np.empty((N_t, len(t_common), 2))
+    s_tip_rows = s_te_split + u_tip * (s_le_split - s_te_split)     # Eq. 32
+    for k in sorted(range(1, N_t - 1), key=lambda k: abs(s_tip_rows[k] - s_tip)):
         u = u_tip[k]
         s_edge = s_te_split + u * (s_le_split - s_te_split)     # Eq. 32
         key = ("tip", "planar", N_t, len(t_common), k)
         hit = cache_get(key)
-        if hit is not None:
+        if hit is not None and "half_a" in hit:
             tip_rows[k] = hit["row"]
+            tip_par[k] = BladeCut(blade, hit["half_a"],
+                                  hit["half_b"]).param(t_common)
             continue
         pe_a, pe_b = edge_param_for(s_edge)
         p0 = c9(u)
         p2_native = c10(1.0 - u)                          # Eq. 32 (x2)
         _, br = outline.param_at_s(s_edge)
         p2 = p2_native - np.array([1.0, 0.0]) if br == 0 else p2_native
-        cut = trace_cut(blade, p0, pe_a, p2, pe_b)
-        tip_rows[k] = sample_planar(cut, s_edge)
-        cache_put(key, dict(row=tip_rows[k]))
+        cut = trace_cut(blade, p0, pe_a, p2, pe_b, strict=strict)
+        tip_rows[k], tip_par[k] = cut_row(cut, s_edge)
+        cache_put(key, dict(half_a=cut.half_a, half_b=cut.half_b,
+                            row=tip_rows[k]))
+
+    log("[tip_surfaces] tracing TE strip ...")
+    te_rows, te_par, te_cuts, j_te = build_strip("te")
+    log("[tip_surfaces] tracing LE strip ...")
+    le_rows, le_par, le_cuts, j_le = build_strip("le")
+    tip_rows[0], tip_par[0] = te_rows[-1], te_par[-1]       # shared cut c11
+    tip_rows[-1], tip_par[-1] = le_rows[-1], le_par[-1]     # shared cut c12
 
     # ---- central surfaces (param TFI, boundaries shared exactly) ---------
     log("[tip_surfaces] filling central surfaces ...")
@@ -875,6 +1000,7 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
         cols: TE side -> LE side (u_tip). Boundaries: sc_a (col 0),
         sc_b (last col), bot (row 0), top (last row)."""
         rows = np.empty((N, N_t, 3))
+        par = np.empty((N, N_t, 2))
         c00, c01 = sc_a(0.0), sc_b(0.0)
         c10_, c11_ = sc_a(1.0), sc_b(1.0)
         for i in range(N):
@@ -885,13 +1011,15 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
                      + (1 - u) * bot(v) + u * top(v)
                      - (1 - u) * (1 - v) * c00 - (1 - u) * v * c01
                      - u * (1 - v) * c10_ - u * v * c11_)
+                par[i, k] = q
                 rows[i, k] = blade.b(q[0], float(np.clip(q[1],
                                                          blade.eta_min, 1.0)))
-        return rows
+        return rows, par
 
-    cp = central(c5, c6, root_cp, LinearParamLine(p_ul, p_ur))
-    cs = central(_ShiftedCurve(c8, +1.0), c7, root_cs,
-                 LinearParamLine(p_ur_s_neg + np.array([1.0, 0.0]), p_ul_s))
+    cp, cp_par = central(c5, c6, root_cp, LinearParamLine(p_ul, p_ur))
+    cs, cs_par = central(_ShiftedCurve(c8, +1.0), c7, root_cs,
+                         LinearParamLine(p_ur_s_neg + np.array([1.0, 0.0]),
+                                         p_ul_s))
 
     # enforce exact shared boundaries with the strip grids
     cp[:, 0] = te_rows[:, 0]
@@ -900,43 +1028,14 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
     cs[:, -1] = le_rows[:, -1]
     cp[-1, :] = tip_rows[:, 0]
     cs[-1, :] = tip_rows[:, -1]
+    for q, col in ((cp_par, 0), (cs_par, -1)):          # and their (xi, eta)
+        q[:, 0], q[:, -1], q[-1, :] = te_par[:, col], le_par[:, col], tip_par[:, col]
 
+    grids = dict(te_strip=te_rows, le_strip=le_rows, tip=tip_rows,
+                 central_pressure=cp, central_suction=cs)
     # ---- diagnostics: warn if consecutive rows fold back / cross ---------
-    def row_reversals(g, name):
-        steps = np.diff(g, axis=0)                      # (rows-1, cols, 3)
-        dots = np.sum(steps[1:] * steps[:-1], axis=-1)  # (rows-2, cols)
-        n_bad = int(np.sum(dots < 0.0))
-        if n_bad:
-            log(f"[tip_surfaces] WARNING: {name}: {n_bad} row-direction "
-                f"reversals (possible fold/crossing); inspect this grid.")
-        return n_bad
-
-    reversals = {name: row_reversals(g, name) for name, g in
-                 (("te_strip", te_rows), ("le_strip", le_rows),
-                  ("tip", tip_rows), ("central_pressure", cp),
-                  ("central_suction", cs))}
-
-    # design hub radius (m): the hub is sized from the DESIGN root, never
-    # from the (root-extended) ring the patches actually reach
-    r_root_norm = getattr(blade, "r_root_design",
-                          getattr(blade, "r_root", None))
-    hub_radius = (None if r_root_norm is None
-                  else r_root_norm * blade.d / 2.0)
-
-    # Dense root section AT the design hub radius, ordered around the
-    # section (xi 0 -> 1, closing point not repeated). This is the curve
-    # the blade actually cuts in the hub surface, and hub_new centres the
-    # hub sector on its mid-line. It is taken from the ANALYTIC blade, not
-    # from the patch root rows, for two reasons: those rows now sit at the
-    # ROOT-EXTENDED radius (a slightly different section), and the four
-    # patches sample the section at very different densities, which would
-    # bias a mid-line measured from them.
-    if r_root_norm is None:
-        root_footprint = None
-    else:
-        xi_fp = np.linspace(0.0, 1.0, 2001)[:-1]
-        eta_fp = blade.eta_of_r(r_root_norm)
-        root_footprint = blade.b(xi_fp, np.full(xi_fp.shape, eta_fp))
+    reversals = _row_reversals(grids, log)
+    hub_radius, root_footprint = _root_meta(blade)
 
     meta = dict(cfg=cfg, N=N, N_t=N_t, L_outline=L, s_tip=s_tip,
                 hub_radius=hub_radius, root_footprint=root_footprint,
@@ -949,6 +1048,416 @@ def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
                 len_te=len_te, len_le=len_le,
                 d_t=d_t_abs,
                 margin_te=(s_tip - s_trans_te) * L,
-                margin_le=(s_trans_le - s_tip) * L)
-    return dict(te_strip=te_rows, le_strip=le_rows, tip=tip_rows,
-                central_pressure=cp, central_suction=cs, meta=meta)
+                margin_le=(s_trans_le - s_tip) * L,
+                # each grid point's (xi, eta): surface_error starts from them
+                params=dict(te_strip=te_par, le_strip=le_par, tip=tip_par,
+                            central_pressure=cp_par, central_suction=cs_par))
+    return dict(grids, meta=meta)
+
+
+# ---------------------------------------------------------------------------
+# how far the surfaces through the grids lie from the blade
+# ---------------------------------------------------------------------------
+def _off_blade(blade, pts, par, iters=16):
+    """Distance (m) of points to the blade surface, each from a parameter
+    guess (n, 2): Levenberg-Marquardt steps in (xi, eta), a step kept only
+    when it brings the surface point nearer (beside an edge near the tip the
+    two parameter directions are nearly parallel and a plain Gauss-Newton
+    step jumps from face to face), on over the tip where a step leaves at
+    eta = 1 (the surface goes on at 1 - xi). Never less than the true
+    distance: every value is the distance to a point of the surface. It is
+    the distance to the nearest point of the surface's part the guess lies
+    on: where the blade is thin the nearest point of all can be on the other
+    face (_cells_off then starts from both)."""
+    pts = np.asarray(pts, dtype=float)
+    p = np.array(par, dtype=float)
+    p[:, 1] = np.clip(p[:, 1], blade.eta_min, 1.0)
+    b0 = blade.b(p[:, 0], p[:, 1])
+    f0 = np.sum((pts - b0) ** 2, axis=1)
+    lam = np.full(len(p), 1.0e-3)
+    act = np.arange(len(p))                         # the points still moving
+    done = (1.0e-6 * blade.d) ** 2                  # a change of the squared distance that no longer counts
+    h = 1.0e-6
+    for _ in range(iters):
+        if act.size == 0:
+            break
+        q, c0, res = p[act], b0[act], pts[act] - b0[act]
+        bx = (blade.b(q[:, 0] + h, q[:, 1]) - c0) / h
+        e2 = np.where(q[:, 1] + h <= 1.0, q[:, 1] + h, q[:, 1] - h)
+        be = (blade.b(q[:, 0], e2) - c0) / (e2 - q[:, 1])[:, None]
+        a11, a12, a22 = (np.sum(m, axis=1) for m in (bx * bx, bx * be, be * be))
+        g1, g2 = np.sum(bx * res, axis=1), np.sum(be * res, axis=1)
+        d11 = a11 * (1.0 + lam[act]) + 1.0e-300
+        d22 = a22 * (1.0 + lam[act]) + 1.0e-300
+        det = d11 * d22 - a12 * a12
+        xi = q[:, 0] + np.clip((d22 * g1 - a12 * g2) / det, -0.1, 0.1)
+        eta = q[:, 1] + np.clip((d11 * g2 - a12 * g1) / det, -0.1, 0.1)
+        over = eta > 1.0
+        xi = np.where(over, 1.0 - xi, xi)
+        eta = np.clip(np.where(over, 2.0 - eta, eta), blade.eta_min, 1.0)
+        c1 = blade.b(xi, eta)
+        f1 = np.sum((pts[act] - c1) ** 2, axis=1)
+        nearer = f1 < f0[act]
+        gain = f0[act] - f1
+        k = act[nearer]
+        p[k, 0], p[k, 1], b0[k], f0[k] = xi[nearer], eta[nearer], c1[nearer], f1[nearer]
+        lam[act] = np.where(nearer, lam[act] / 3.0, lam[act] * 5.0)
+        # done: a step that changed next to nothing either way (the nearest
+        # point is reached), or none left to take
+        act = act[(np.abs(gain) > 1.0e-3 * np.minimum(f1, f1 + gain) + done) & (lam[act] < 1.0e8)]
+    return np.sqrt(f0)
+
+
+def _cells_off(blade, spl, u, v, g, par, rows, cols, fu, fv):
+    """Distances (m) to the blade of a surface's points at the fractions
+    (fu, fv) of the way across the cells (rows, cols) of its grid g, whose
+    points' (xi, eta) are par: each from the nearest of its cell's four grid
+    points, and where that leaves it more than FAR of the diameter off, from
+    all four and their mirror images on the other face, the smallest kept."""
+    x = np.stack([f.ev(u[rows] + fu * (u[rows + 1] - u[rows]),
+                       v[cols] + fv * (v[cols + 1] - v[cols])) for f in spl], axis=-1)
+    corners = [(g[rows + i, cols + j], par[rows + i, cols + j])
+               for i in (0, 1) for j in (0, 1)]
+    near = np.argmin([np.linalg.norm(x - c, axis=-1) for c, _ in corners], axis=0)
+    off = _off_blade(blade, x, np.choose(near[:, None], [q for _, q in corners]))
+    far = np.flatnonzero(off > FAR * blade.d)
+    if far.size:
+        starts = [q[far] for _, q in corners]
+        starts += [q * [-1.0, 1.0] + [1.0, 0.0] for q in starts]       # on the other face
+        again = _off_blade(blade, np.tile(x[far], (len(starts), 1)), np.concatenate(starts))
+        off[far] = np.minimum(off[far], again.reshape(len(starts), -1).min(axis=0))
+    return off
+
+
+def _cells_cover(blade, spl, u, v, par, rows, cols, fu, fv, iters=12):
+    """Distances (m) from the blade points the cells (rows, cols) of a grid
+    should cover, at the fractions (fu, fv) of the way across them, to the
+    grid's bicubic surface (spl over u, v): the blade point at the corners'
+    (xi, eta) interpolated (xi taken on one turn of the section), projected
+    onto the surface by damped Newton steps in (u, v) that only move nearer,
+    from the same fractions of the cell. The other way round from
+    _cells_off: where the surface passes inside the blade's thin edge, or
+    short of a bend in it, it is near the blade but leaves part of it out."""
+    q = [np.asarray(par[rows + i, cols + j], dtype=float) for i in (0, 1) for j in (0, 1)]
+    for k in (1, 2, 3):                                 # the same turn of the section as the first corner
+        q[k] = q[k] + np.stack([np.round(q[0][:, 0] - q[k][:, 0]), np.zeros(len(rows))], axis=-1)
+    w = [(1 - fu) * (1 - fv), (1 - fu) * fv, fu * (1 - fv), fu * fv]
+    qq = sum(np.asarray(wk)[..., None] * qk for wk, qk in zip(w, q))
+    p = blade.b(qq[:, 0], np.clip(qq[:, 1], blade.eta_min, 1.0))
+    a = u[rows] + fu * (u[rows + 1] - u[rows])
+    b = v[cols] + fv * (v[cols + 1] - v[cols])
+    lo_a, hi_a, lo_b, hi_b = u[0], u[-1], v[0], v[-1]
+
+    def at(a, b, da=0, db=0):
+        return np.stack([f.ev(a, b, dx=da, dy=db) for f in spl], axis=-1)
+    x = at(a, b)
+    f0 = np.sum((p - x) ** 2, axis=1)
+    lam = np.full(len(a), 1.0e-3)
+    for _ in range(iters):
+        r = p - x
+        su, sv = at(a, b, 1, 0), at(a, b, 0, 1)
+        a11, a12, a22 = (np.sum(m, axis=1) for m in (su * su, su * sv, sv * sv))
+        g1, g2 = np.sum(su * r, axis=1), np.sum(sv * r, axis=1)
+        d11, d22 = a11 * (1.0 + lam) + 1e-300, a22 * (1.0 + lam) + 1e-300
+        det = d11 * d22 - a12 * a12
+        a1 = np.clip(a + (d22 * g1 - a12 * g2) / det, lo_a, hi_a)
+        b1 = np.clip(b + (d11 * g2 - a12 * g1) / det, lo_b, hi_b)
+        x1 = at(a1, b1)
+        f1 = np.sum((p - x1) ** 2, axis=1)
+        ok = f1 < f0
+        a, b, x, f0 = np.where(ok, a1, a), np.where(ok, b1, b), np.where(ok[:, None], x1, x), np.where(ok, f1, f0)
+        lam = np.where(ok, lam / 3.0, lam * 5.0)
+    return np.sqrt(f0)
+
+
+def _uv(meta, name, shape):
+    """The parameters (u along the columns, v along the rows) X_CAD_new gives
+    a grid's bicubic surface: meta['uv'] when the lay-out has them (the lines',
+    whose rows can be spaced unevenly), else the rows even and the wrap grids'
+    columns at t_common."""
+    if name in meta.get("uv", {}):
+        u, v = meta["uv"][name]
+        return np.asarray(u, dtype=float), np.asarray(v, dtype=float)
+    nu, nv = shape[:2]
+    return (np.linspace(0.0, 1.0, nu),
+            np.asarray(meta["t_common"], dtype=float) if name in WRAP else np.linspace(0.0, 1.0, nv))
+
+
+def surface_error(blade, grids, tol=None):
+    """How far the CAD's surfaces lie from the blade, and the blade from them
+    (8 Dec 2026).
+
+    X_CAD_new puts a bicubic surface through each grid (_uv: its parameters).
+    The grid points are on the blade; between them the surface is only as
+    near it as the rows and columns are dense and regular. Each surface is
+    evaluated in the middle of every cell of its grid and that point's
+    distance to the blade taken (_cells_off, from the grid points' (xi, eta):
+    meta['params']), and the blade point the cell should cover there (its
+    corners' (xi, eta) interpolated) projected onto the surface (_cells_cover;
+    not on the cells on an edge, whose corners lie on both faces: the outline
+    below); in the cells where the larger of the two is at least half the
+    grid's largest (the WORST of them at most) also at eight more points, a
+    sixth of the cell from its sides, where the largest distance of a cell
+    beside an edge lies. The second direction finds a surface that passes
+    inside the blade's thin edge where the edge bends between two rows: near
+    the blade all along, it leaves part of the blade out (6.7 mm on one blade
+    whose surfaces were within 4.7 mm of it).
+
+    The other way round: the blade's outline (its leading and trailing edges
+    and the tip, N_EDGE points) against the CAD's edges, the middle column of
+    the three wrap surfaces (t = 1/2) as their bicubic surfaces have it,
+    sampled every EDGE_STEP of the diameter. Where the outline bends between
+    two rows the CAD's edge cuts across it and leaves a sliver of the blade
+    out; seen from the CAD that sliver is a point between the blade's two
+    faces near its edge, hardly off the blade, so only this finds it.
+
+    Returns a dict: error (the largest distance either way, m), grid, row,
+    col (the cell it is in; for the outline, the edge column between the two
+    rows), along ('rows' when it comes from the rows' spacing, 'cols' from
+    the columns': measured between the cell's rows on its columns, and the
+    other way; the outline: 'rows'), where (in words), by ({grid: largest},
+    the surfaces), outline (the outline's largest distance from the edges).
+    With tol (m) also refine: what would bring every place further off than
+    tol nearer, as {'rows': intervals of the strips' rows (and the central
+    surfaces'), 'tip': intervals of the tip's rows (the central surfaces'
+    columns), 'across': the wrap grids' columns}.
+    """
+    meta = grids["meta"]
+    out = dict(error=-1.0, by={})
+    need = dict(rows=set(), tip=set(), across=False)
+    keep = None
+    edges = {}                          # the wrap grids' splines, for the outline
+    sixths = [(a, b) for a in (1.0 / 6.0, 0.5, 5.0 / 6.0) for b in (1.0 / 6.0, 0.5, 5.0 / 6.0)
+              if (a, b) != (0.5, 0.5)]
+    for name in NAMES:
+        g = np.asarray(grids[name], dtype=float)
+        par = np.asarray(meta["params"][name], dtype=float)
+        nu, nv = g.shape[:2]
+        u, v = _uv(meta, name, g.shape)
+        spl = [RectBivariateSpline(u, v, g[:, :, c], kx=min(3, nu - 1),
+                                   ky=min(3, nv - 1), s=0) for c in range(3)]
+        rows, cols = (a.ravel() for a in np.meshgrid(np.arange(nu - 1), np.arange(nv - 1),
+                                                     indexing="ij"))
+        if name in WRAP:                # the cells on the edge: the outline's (below)
+            mid = nv // 2
+            on_edge = (cols == mid - 1) | (cols == mid)
+        else:
+            on_edge = np.zeros(len(cols), dtype=bool)
+
+        def both(r_, c_, fu, fv, edge, spl=spl, u=u, v=v, g=g, par=par):
+            e = _cells_off(blade, spl, u, v, g, par, r_, c_, fu, fv)
+            if np.any(~edge):
+                e[~edge] = np.maximum(e[~edge], _cells_cover(blade, spl, u, v, par, r_[~edge], c_[~edge],
+                                                             np.broadcast_to(fu, r_.shape)[~edge],
+                                                             np.broadcast_to(fv, r_.shape)[~edge]))
+            return e
+        off = both(rows, cols, 0.5, 0.5, on_edge)
+        worst = np.argsort(off)[-WORST:]
+        worst = worst[off[worst] >= 0.5 * off.max()]
+        more = both(np.tile(rows[worst], len(sixths)), np.tile(cols[worst], len(sixths)),
+                    np.repeat([a for a, _ in sixths], len(worst)),
+                    np.repeat([b for _, b in sixths], len(worst)), np.tile(on_edge[worst], len(sixths)))
+        off[worst] = np.maximum(off[worst], more.reshape(len(sixths), -1).max(axis=0))
+        k = int(np.argmax(off))
+        out["by"][name] = float(off[k])
+        if off[k] > out["error"]:
+            out.update(error=float(off[k]), grid=name, row=int(rows[k]), col=int(cols[k]))
+            keep = (spl, u, v, g, par, both, on_edge)
+        if name in WRAP:
+            edges[name] = (spl, u, v, g)
+        if tol is not None:
+            bad = np.flatnonzero(off > tol)
+            if bad.size:                # from the rows' spacing or the columns'?
+                n = bad.size
+                d = both(np.tile(rows[bad], 4), np.tile(cols[bad], 4),
+                         np.repeat([0.5, 0.5, 0.0, 1.0], n), np.repeat([0.0, 1.0, 0.5, 0.5], n),
+                         np.tile(on_edge[bad], 4)).reshape(4, n)
+                by_rows = d[:2].max(axis=0) >= d[2:].max(axis=0)
+                for i, j, r in zip(rows[bad], cols[bad], by_rows):
+                    if name == "tip":
+                        need["tip" if r else "across"] = (need["tip"] | {int(i)}) if r else True
+                    elif name in WRAP:
+                        need["rows" if r else "across"] = (need["rows"] | {int(i)}) if r else True
+                    elif r:
+                        need["rows"].add(int(i))
+                    else:
+                        need["tip"].add(int(j))
+    spl, u, v, g, par, both, on_edge = keep
+    i, j = np.full(4, out["row"]), np.full(4, out["col"])
+    edge = np.full(4, bool(on_edge[out["row"] * (len(v) - 1) + out["col"]]))
+    d = both(i, j, np.array([0.5, 0.5, 0.0, 1.0]), np.array([0.0, 1.0, 0.5, 0.5]), edge)   # between the rows,
+                                                                                         # between the columns
+    out["along"] = "rows" if d[:2].max() >= d[2:].max() else "cols"
+    out["where"] = (f"the {out['grid'].replace('_', ' ')} surface, between rows "
+                    f"{out['row']} and {out['row'] + 1} of {len(u)}, columns "
+                    f"{out['col']} and {out['col'] + 1} of {len(v)}")
+
+    # the blade's outline against the CAD's edges
+    pts, at = [], []
+    h = EDGE_STEP * blade.d
+    for name, (spl, u, v, g) in edges.items():
+        mid = g.shape[1] // 2
+        step = np.linalg.norm(np.diff(g[:, mid], axis=0), axis=1)
+        k = np.clip(np.ceil(step / h), 1, 4000).astype(int)
+        uu = np.concatenate([u[i] + (u[i + 1] - u[i]) * np.arange(m) / m for i, m in enumerate(k)]
+                            + [u[-1:]])
+        pts.append(np.stack([f(uu, v[mid:mid + 1])[:, 0] for f in spl], axis=-1))
+        at += [(name, i) for i, m in enumerate(k) for _ in range(m)] + [(name, len(u) - 2)]
+    dist, idx = cKDTree(np.vstack(pts)).query(OutlineCurve(blade, N_EDGE).pts)
+    k = int(np.argmax(dist))
+    out["outline"] = float(dist[k])
+    if dist[k] > out["error"]:
+        name, i = at[int(idx[k])]
+        n_rows, n_cols = edges[name][3].shape[:2]
+        out.update(error=float(dist[k]), grid=name, row=int(i), col=n_cols // 2, along="rows",
+                   where=f"the blade's outline beside the {name.replace('_', ' ')} surface's edge, "
+                         f"between rows {i} and {i + 1} of {n_rows}")
+    if tol is not None:
+        for q in np.flatnonzero(dist > tol):
+            name, i = at[int(idx[q])]
+            need["tip" if name == "tip" else "rows"].add(int(i))
+        out["refine"] = need
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the lay-out along lines, refined until the surfaces follow the blade
+# ---------------------------------------------------------------------------
+def _bisect(u, intervals, cap):
+    """u (rising, 0 .. 1) with the middles of the intervals given (i: u[i] ..
+    u[i + 1]) added, then graded: an interval more than twice as long as a
+    neighbour is halved too, until none is. At most cap values (u as it was
+    when the middles alone pass it). Returns (the new u, how many added)."""
+    u0 = np.asarray(u, dtype=float)
+    mids = [0.5 * (u0[i] + u0[i + 1]) for i in sorted(intervals) if 0 <= i < len(u0) - 1]
+    u = np.unique(np.concatenate([u0, mids]))
+    if len(u) > cap:
+        return u0, 0
+    while True:
+        d = np.diff(u)
+        big = np.zeros(len(d), dtype=bool)
+        big[1:] |= d[1:] > 2.0 * d[:-1] * (1.0 + 1e-9)
+        big[:-1] |= d[:-1] > 2.0 * d[1:] * (1.0 + 1e-9)
+        if not big.any() or len(u) + int(big.sum()) > cap:
+            break
+        u = np.unique(np.concatenate([u, 0.5 * (u[:-1] + u[1:])[big]]))
+    return u, len(u) - len(u0)
+
+
+def _line_grids(blade, cfg, log, why=None):
+    """The five grids along lines of the planform (tip_lines_new.line_grids),
+    refined where the CAD's surfaces lie more than cfg.fit_tol off the blade
+    or leave part of it out (surface_error): the row intervals there halved
+    (graded, so neighbours differ by at most 2:1; the CAD's surfaces are
+    given the rows' parameters, meta['uv']), or the points across the edges
+    doubled; cfg.refine passes at most, MAX_ROWS rows a family. why: what
+    sent the blade here from the blade cuts (kept in the meta). ValueError
+    when the surfaces are still further off: a blade this lay-out cannot
+    follow."""
+    from tip_lines_new import line_grids
+    D = blade.d
+    tol = cfg.fit_tol * D
+    outline = OutlineCurve(blade, cfg.n_outline)
+    L, s_tip = outline.length, outline.s_tip
+    s_te, s_le = _split_points(blade, cfg, outline)
+    N, N_t = _curve_counts(cfg, D, L, s_te, s_le)
+    u_rows, u_tip, n_wrap = np.linspace(0.0, 1.0, N), _tip_samples(cfg, N_t), cfg.n_wrap
+    hub_radius, root_footprint = _root_meta(blade)
+    refined = []
+    for it in range(int(cfg.refine) + 1):
+        t_common = cross_samples(n_wrap, cfg.cluster)
+        grids, params, info = line_grids(blade, cfg, outline, s_te, s_le, u_rows,
+                                         t_common, u_tip, log)
+        uv = dict(te_strip=(u_rows, t_common), le_strip=(u_rows, t_common),
+                  tip=(u_tip, t_common), central_pressure=(u_rows, u_tip),
+                  central_suction=(u_rows, u_tip))
+        meta = dict(cfg=cfg, N=len(u_rows), N_t=len(u_tip), L_outline=L, s_tip=s_tip,
+                    hub_radius=hub_radius, root_footprint=root_footprint,
+                    j_te=0, j_le=0, t_common=t_common,
+                    eta_min=blade.eta_min, r_tip=blade.r_tip,
+                    reversals=_row_reversals(grids, lambda *a, **k: None),
+                    s_te=s_te, s_le=s_le, s_trans_te=None, s_trans_le=None,
+                    len_te=s_te * L, len_le=(1.0 - s_le) * L,
+                    d_t=cfg.d_t * D, margin_te=None, margin_le=None,
+                    params=params, uv=uv, rows="lines", why=why, fit_tol=tol,
+                    refined=list(refined), **info)
+        grids = dict(grids, meta=meta)
+        fit = surface_error(blade, grids, tol)
+        meta.update(fit_error=fit["error"], fit_where=fit["where"], fit_outline=fit["outline"])
+        log(f"[tip_surfaces] lines: {len(u_rows)} rows on the strips, {len(u_tip)} on the tip, "
+            f"{len(t_common)} points across: within {1000.0 * fit['error']:.3f} mm "
+            f"of the blade ({fit['where']})")
+        if fit["error"] <= tol or it == int(cfg.refine):
+            break
+        need, done = fit["refine"], []
+        if need["across"] and len(t_common) < 4 * cfg.n_wrap:
+            n_wrap = 2 * len(t_common) - 1
+            done.append("the points across the edges doubled")
+        if need["rows"] and len(u_rows) < MAX_ROWS:
+            u_rows, n = _bisect(u_rows, need["rows"], MAX_ROWS)
+            done.append(f"{n} rows added to the strips")
+        if need["tip"] and len(u_tip) < MAX_ROWS:
+            u_tip, n = _bisect(u_tip, need["tip"], MAX_ROWS)
+            done.append(f"{n} rows added to the tip")
+        if not done:
+            break
+        refined.append(", ".join(done))
+        meta["refined"] = list(refined)
+    if fit["error"] > tol:
+        raise ValueError(
+            f"the CAD's surfaces lie {1000.0 * fit['error']:.2f} mm off the blade "
+            f"({fit['where']}; {1000.0 * tol:.2f} mm allowed, fit_tol), with rows or "
+            f"columns added {len(refined)} times: the blade's shape changes too "
+            f"sharply there for surfaces to follow it")
+    return grids
+
+
+def build_drdc_grids(blade, cfg=None, verbose=True, row_cache=None):
+    """Build the five DRDC surface grids for a BladeSurface.
+
+    Returns dict with keys:
+      'te_strip', 'le_strip', 'tip', 'central_pressure', 'central_suction'
+        -> structured (rows, cols, 3) point arrays (metres)
+      'meta' -> dict of diagnostics (curve counts, outline data, config)
+    Shared edges between grids are identical point sets.
+
+    The rows are blade cuts (TM 2013-178 Sec. 6). With cfg.rows 'auto' (the
+    default) a blade whose cuts cannot be traced, or whose cuts leave a CAD
+    more than cfg.fit_tol off the blade (either way), gets the same five grids
+    along lines of its planform instead (tip_lines_new.py; see the module
+    docstring), refined until the surfaces are within fit_tol; ValueError
+    when they cannot be. meta then says which: rows ('cuts' or 'lines'), why
+    (what sent the blade to the lines, or None), fit_error (how far the
+    surfaces lie from the blade, m: surface_error), fit_where, fit_tol (m),
+    refined (what was added, pass by pass), params (each grid point's (xi,
+    eta)), and for the lines uv (each grid's row and column parameters, which
+    X_CAD_new gives its surface) and fit_outline (the outline's part, m).
+
+    row_cache : optional path to a pickle file used to checkpoint traced
+    cuts and sampled rows, so an interrupted build resumes instead of
+    restarting (useful for slow environments / batch runs).
+    """
+    cfg = cfg or TipConfig()
+    log = print if verbose else (lambda *a, **k: None)
+    if cfg.rows not in ROWS:
+        raise ValueError(f"rows must be one of {', '.join(ROWS)}, got {cfg.rows!r}")
+    tol = cfg.fit_tol * blade.d
+    why = None
+    if cfg.rows != "lines":
+        try:
+            grids = _cut_grids(blade, cfg, log, row_cache, strict=cfg.rows == "auto")
+        except CutError as exc:
+            why = str(exc)
+        else:
+            fit = surface_error(blade, grids)
+            grids["meta"].update(rows="cuts", why=None, fit_error=fit["error"],
+                                 fit_where=fit["where"], fit_tol=tol, refined=[])
+            log(f"[tip_surfaces] blade cuts: within {1000.0 * fit['error']:.3f} mm "
+                f"of the blade ({fit['where']})")
+            # the Sec. 7 smoothing moves the surfaces off the blade on purpose
+            if cfg.rows == "cuts" or cfg.n_iter > 0 or fit["error"] <= tol:
+                return grids
+            why = (f"the blade cuts' surfaces lie {1000.0 * fit['error']:.2f} mm off "
+                   f"the blade ({fit['where']}; {1000.0 * tol:.2f} mm allowed)")
+        log(f"[tip_surfaces] {why}: the surfaces along lines of the planform instead")
+    return _line_grids(blade, cfg, log, why)

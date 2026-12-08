@@ -33,7 +33,9 @@ sample (sample_blade12, the name the mesh script takes) and after the file for a
                       tool's Save CAD)
     the component's other case files (the XCAD points, the design record)
     <case>_cad.json   the outcome: ok, the message, the files, the CAD's number of faces, the seconds, and what
-                      it is the CAD of (the design vector; the md5 of the file given and of its set-up; CHECKS)
+                      it is the CAD of (the design vector; the md5 of the file given and of its set-up; CHECKS);
+                      for a blade also 'surface': how its five surfaces were laid out (rows: 'cuts' or 'lines',
+                      why, refined) and how far they lie from the blade at most (error_mm)
 A sample whose design cannot be built gets no CAD and the reason (xgeom_space.Space.problems: a relation that
 does not hold, dependent bounds that cross, a design its component refuses, blades that touch, a blade's root
 that is not completely on its hub); so does a solid that is not valid. A design that gets no CAD keeps none:
@@ -66,12 +68,14 @@ ADAPTERS = {"blade": ("xgeom_blade", "BladeAdapter"), "hull": ("xgeom_hull", "Hu
             "fin": ("xgeom_wing", "FinAdapter"), "wing": ("xgeom_wing", "WingAdapter"),
             "bwb": ("xgeom_wing", "BwbAdapter")}        # a component file's kind -> its adapter (the tool's)
 TIMEOUT_S = 2000               # per design (Initial_sampling's CAD_TIMEOUT_S of the MSc pipeline)
-CHECKS = 3                     # the design checks and the CAD's make a CAD was built under, in its <case>_cad.json.
+CHECKS = 4                     # the design checks and the CAD's make a CAD was built under, in its <case>_cad.json.
                                # 2 (4 Dec 2026): a blade's root completely on its hub, the root extension found on
                                # the blade's surface. 3 (4 Dec 2026, later): the same faces in every sector of a
                                # conic hub (its seam out of it, the faces in one order), para.py's root at its own
-                               # skew (the clearance check, the points file). A round's accepted case of an older
-                               # number is checked and built again
+                               # skew (the clearance check, the points file). 4 (8 Dec 2026): a blade's surfaces
+                               # within a tolerance of the blade, along lines of its planform where its blade
+                               # cuts cannot be traced (a CAD of an older number can have surfaces that left the
+                               # blade). A round's accepted case of an older number is checked and built again
 FIGURES = 10                   # the design vectors in the accepted and rejected lists (Initial_sampling.FIGURES)
 
 
@@ -141,6 +145,8 @@ def build(path, out_dir=None, setup=None, iges=False):
     ad.settings["plot"] = False
     res = ad.build_task(case)()
     out["message"] = str(res.get("message", ""))
+    if "surface" in res:
+        out["surface"] = res["surface"]
     step = res.get("view")
     if step and os.path.exists(step):
         import xcad_loft as XL
@@ -368,8 +374,8 @@ def run_round(round_num, root=None, iges=False, timeout=TIMEOUT_S, workers=1, sa
     if old:                                                   # not the CAD of the sample as it is now
         say(f"round {round_num}: checked and built again, {len(old)} of the accepted cases ("
             + ", ".join(str(c) for c in old) + "): a CAD built under older design checks (those of now: 4 Dec "
-            "2026, the root completely on its hub, the same faces in every sector), or from another sample file "
-            "or set-up than those of now")
+            "2026, the root completely on its hub, the same faces in every sector; 8 Dec 2026, the blade's "
+            "surfaces within a tolerance of the blade), or from another sample file or set-up than those of now")
         for c in old:
             del accepted[c]
     todo = [c for c in sorted(samples) if c not in accepted]
