@@ -9,7 +9,8 @@ check of x_blade_new.X_blade), blade_surface_new.BladeSurface, tip_surfaces_new,
 DRDC five-surface CAD with the hub sector.
 
 Component file ('#' header, np.loadtxt reads the table): the geometry, the settings (SETTING_TYPES), each
-curve's form ('table' as the file has it, 'bezier1 <points>', 'bezier2') and every variable's value, bounds,
+curve's form ('table' as the file has it, 'bezier1 <points>', 'bezier2', or 'bezier2 <points of its first
+segment> <of its second>' with control points added, 4 4 the form's own) and every variable's value, bounds,
 free flag and, when it depends on others, its relation ('# var', xgeom_relations.py), and the radial table. A
 table file has no curve or var lines (write_params writes one), only the geometry, optional vary lines and the
 table:
@@ -119,7 +120,10 @@ a change of either radius stretches the curves over the new span. A curve has
     value of the common point P4, so the curve has zero slope there; P4's
     position u4, the fractions d1 (P2 = P3 from P4 towards the root) and d2
     (P5 = P6 from P4 towards the tip), the weights w23 and w56, the values v1
-    (root), v4 (P4) and v7 (tip).
+    (root), v4 (P4) and v7 (tip). Control points can be added to either
+    segment (9 Dec 2026): free points between the root and P2 = P3, or
+    between P5 = P6 and the tip, each with a position fraction and a value
+    (da1, va1 ..; db1, vb1 ..); the form's own points stay as they are.
   as the file (FileCurve, vary N): the file's cubic spline over the span, no
     design variables.
 fit_design fits the curves to the file (positions, weights and values by least
@@ -193,6 +197,8 @@ D_BOUNDS = (0.01, 0.99)           # 1 segment: the position fractions d, in the 
 SEG_D_BOUNDS = (0.01, 1.0)        # 2 segments: d1, d2 (1: P2 = P3 at the root, P5 = P6 at the tip)
 SEG_U_BOUNDS = (0.02, 0.98)       # 2 segments: P4's position u4, fraction of the span
 SEG_W_BOUNDS = (0.02, 5.0)        # 2 segments: the weights w23, w56 in the fit
+SEG_POINTS = (4, 10)              # 2 segments: the control points of a segment, 4 (the form's own: P1 .. P4, P4 ..
+                                  # P7) up to this many with points added (TwoSegmentCurve.a, .b)
 HUB_HEIGHT = DEFAULT_HUB_HEIGHT    # m, hub_new's: the hub height when the file gives none
 CLEARANCE_MM = 25.0               # x_blade_new.CLEARANCE_THRESHOLD, the MSc blade (D = 1.4 m)
 BLADES = (2, 7)                   # the number of blades with_blades accepts
@@ -510,6 +516,45 @@ class BladeCurve:
         return BladeCurve(np.array(self.u, dtype=float), np.asarray(self.v, dtype=float) * f)
 
 
+def added_points(order):
+    """(m, n): how many control points a 2-segment curve of this order has added to its first and to its second
+    segment. A single number (3, the form's own two cubics; fit_form's callers pass a 1-segment order there):
+    none. A pair, the two segments' orders (3 + m, 3 + n): m and n."""
+    if np.ndim(order) == 0:
+        return 0, 0
+    o = [int(q) for q in order]
+    if len(o) != 2 or min(o) < 3 or max(o) > SEG_POINTS[1] - 1:
+        raise ValueError(f"a 2-segment curve has {SEG_POINTS[0]} .. {SEG_POINTS[1]} control points a segment (orders "
+                         f"{SEG_POINTS[0] - 1} .. {SEG_POINTS[1] - 1}), not orders {tuple(order)}")
+    return o[0] - 3, o[1] - 3
+
+
+def two_segment_order(m, n):
+    """The order of a 2-segment curve with m and n control points added to its segments: 3 with none (the form's
+    own, as before), else the pair (3 + m, 3 + n)."""
+    return 3 if not m and not n else (3 + int(m), 3 + int(n))
+
+
+def form_order(segments, order, default=None):
+    """The order of a curve of `segments` segments from a setting (blade_control.ORDERS, fit_design's orders):
+    2 segments, a pair (its segments' orders, with control points added) or its own points, 3, for anything
+    else; 1 segment, a number, the default (DEFAULT_ORDER) for none or for a pair, which is meant for 2
+    segments."""
+    if int(segments) == 2:
+        return two_segment_order(*added_points(3 if order is None else order))
+    return int((DEFAULT_ORDER if default is None else default) if order is None or np.ndim(order) else order)
+
+
+def form_points(curve):
+    """What a component file's curve line gives after the form: a 1-segment curve's control points; a 2-segment
+    curve's per segment when it has points added, (4 + m, 4 + n); else None."""
+    if curve.segments == 1:
+        return curve.order + 1
+    if curve.segments == 2 and np.ndim(curve.order):
+        return tuple(int(o) + 1 for o in curve.order)
+    return None
+
+
 @dataclass
 class TwoSegmentCurve:
     """2 segments, the form of para_control_bez_updated (x_blade): rational
@@ -522,7 +567,23 @@ class TwoSegmentCurve:
         P7 = (r1, v7)          the tip
 
     (P1, P4 and P7 of weight 1): zero slope at P4. Its design variables (keys)
-    from the root to the tip: v1, d1, w23, u4, v4, d2, w56, v7."""
+    from the root to the tip: v1, d1, w23, u4, v4, d2, w56, v7.
+
+    Either segment may have control points added (9 Dec 2026): a, the points
+    A1 .. Am between the root P1 and P2 = P3 (root first), and b, the points
+    B1 .. Bn between P5 = P6 and the tip P7 (towards the tip). Each is a free
+    point of weight 1, a pair (d, v): its value v, and its place as the
+    fraction d of the way from the point before it to the end of its stretch,
+
+        A_k = (ra_k, va_k)     ra_k = ra_(k-1) + da_k (r2 - ra_(k-1)),   ra_0 = r0
+        B_k = (rb_k, vb_k)     rb_k = rb_(k-1) + db_k (r1 - rb_(k-1)),   rb_0 = r5
+
+    so any d in (0, 1) keeps them in order. The segments are then the rational
+    Beziers P1 A1 .. Am P2 P3 P4 and P4 P5 P6 B1 .. Bn P7, of orders 3 + m and
+    3 + n: the form's own points keep their places, their weights and the zero
+    slope at P4. The added points' keys are da1, va1, .. and db1, vb1, ..;
+    order is then the pair (3 + m, 3 + n). With none added (the default) the
+    curve is the form of before exactly, order 3."""
     v1: float
     d1: float
     w23: float
@@ -531,19 +592,42 @@ class TwoSegmentCurve:
     d2: float
     w56: float
     v7: float
+    a: tuple = ()
+    b: tuple = ()
     segments = 2
-    order = 3
     KEYS = ("v1", "d1", "w23", "u4", "v4", "d2", "w56", "v7")
+    LABELS = {"v1": "P1 value (root)", "d1": "P2=P3 d1", "w23": "P2=P3 weight", "u4": "P4 position",
+              "v4": "P4 value", "d2": "P5=P6 d2", "w56": "P5=P6 weight", "v7": "P7 value (tip)"}
+
+    def __post_init__(self):
+        self.a = tuple((float(d), float(v)) for d, v in self.a)
+        self.b = tuple((float(d), float(v)) for d, v in self.b)
+
+    @property
+    def order(self):
+        """3 (two cubics), or with points added the two segments' orders (3 + m, 3 + n)."""
+        return two_segment_order(len(self.a), len(self.b))
 
     @classmethod
     def keys_of(cls, order=3):
-        return list(cls.KEYS)
+        """The variables' keys from the root to the tip, for the form's own order (3) or a pair of orders."""
+        m, n = added_points(order)
+        return (["v1"] + [f"{q}a{k}" for k in range(1, m + 1) for q in "dv"] + ["d1", "w23", "u4", "v4", "d2", "w56"]
+                + [f"{q}b{k}" for k in range(1, n + 1) for q in "dv"] + ["v7"])
 
     def keys(self):
-        return list(self.KEYS)
+        return self.keys_of(self.order)
 
     def get(self, key):
-        return float(getattr(self, key))
+        if key in self.KEYS:
+            return float(getattr(self, key))
+        if len(key) < 3 or key[0] not in "dv" or key[1] not in "ab" or not key[2:].isdigit():
+            raise KeyError(f"a 2-segment curve has no variable {key}")
+        pts = self.a if key[1] == "a" else self.b
+        k = int(key[2:])
+        if not 1 <= k <= len(pts):
+            raise KeyError(f"this 2-segment curve has no variable {key}")
+        return float(pts[k - 1]["dv".index(key[0])])
 
     @classmethod
     def from_keys(cls, vals, order=3):
@@ -553,36 +637,98 @@ class TwoSegmentCurve:
             q[k] = min(max(q[k], 0.0), 1.0)
         for k in ("w23", "w56"):
             q[k] = max(q[k], 1e-6)
+        m, n = added_points(order)
+        for s, count in (("a", m), ("b", n)):
+            q[s] = tuple((min(max(float(vals[f"d{s}{k}"]), 0.0), 1.0), float(vals[f"v{s}{k}"]))
+                         for k in range(1, count + 1))
         return cls(**q)
 
     def key(self):
-        return (2,) + tuple(float(getattr(self, k)) for k in self.KEYS)
+        return (2,) + tuple(float(getattr(self, k)) for k in self.KEYS) + (self.a, self.b)
 
     @property
     def v(self):
-        """The control values v1, v4, v7."""
-        return np.array([self.v1, self.v4, self.v7])
+        """The control values from the root to the tip: v1, v4, v7, the added points' between them."""
+        return np.array([self.v1] + [q for _, q in self.a] + [self.v4] + [q for _, q in self.b] + [self.v7])
+
+    def with_values(self, vals):
+        """The curve with its control values replaced: vals as v gives them."""
+        vals = [float(x) for x in vals]
+        m, n = len(self.a), len(self.b)
+        if len(vals) != 3 + m + n:
+            raise ValueError(f"{3 + m + n} control values, not {len(vals)}")
+        return dataclasses.replace(self, v1=vals[0], v4=vals[m + 1], v7=vals[-1],
+                                   a=tuple((d, x) for (d, _), x in zip(self.a, vals[1:m + 1])),
+                                   b=tuple((d, x) for (d, _), x in zip(self.b, vals[m + 2:m + 2 + n])))
 
     def radii(self, r0, r1):
         """r/R of P2 = P3, P4 and P5 = P6."""
         r4 = r0 + self.u4 * (r1 - r0)
         return r4 - (r4 - r0) * self.d1, r4, r4 + (r1 - r4) * self.d2
 
+    def added_radii(self, r0, r1):
+        """r/R of the added points: (A1 .. Am, root first; B1 .. Bn, towards the tip)."""
+        r2, _, r5 = self.radii(r0, r1)
+        ra, rb = [], []
+        x = r0
+        for d, _ in self.a:
+            x = x + d * (r2 - x)
+            ra.append(x)
+        x = r5
+        for d, _ in self.b:
+            x = x + d * (r1 - x)
+            rb.append(x)
+        return ra, rb
+
     def ctrl(self, r0, r1):
-        """P1 .. P7 (r/R, value)."""
+        """The control points (r/R, value) from the root to the tip: P1, the points added to the first segment,
+        P2, P3, P4, P5, P6, those added to the second, P7 (none added: P1 .. P7)."""
         r2, r4, r5 = self.radii(r0, r1)
-        return np.array([[r0, self.v1], [r2, self.v4], [r2, self.v4], [r4, self.v4],
-                         [r5, self.v4], [r5, self.v4], [r1, self.v7]], dtype=float)
+        ra, rb = self.added_radii(r0, r1)
+        return np.array([[r0, self.v1]] + [[r, q] for r, (_, q) in zip(ra, self.a)]
+                        + [[r2, self.v4], [r2, self.v4], [r4, self.v4], [r5, self.v4], [r5, self.v4]]
+                        + [[r, q] for r, (_, q) in zip(rb, self.b)] + [[r1, self.v7]], dtype=float)
 
     def weights(self):
-        return np.array([1.0, self.w23, self.w23, 1.0, self.w56, self.w56, 1.0])
+        return np.array([1.0] + [1.0] * len(self.a) + [self.w23, self.w23, 1.0, self.w56, self.w56]
+                        + [1.0] * len(self.b) + [1.0])
 
     def beziers(self, r0, r1):
         p, w = self.ctrl(r0, r1), self.weights()
-        return [Bezier(p[:4], w[:4]), Bezier(p[3:], w[3:])]
+        k = 4 + len(self.a)                                         # the first segment's points; P4 ends it
+        return [Bezier(p[:k], w[:k]), Bezier(p[k - 1:], w[k - 1:])]
 
     def scaled(self, f):
-        return dataclasses.replace(self, v1=self.v1 * f, v4=self.v4 * f, v7=self.v7 * f)
+        return dataclasses.replace(self, v1=self.v1 * f, v4=self.v4 * f, v7=self.v7 * f,
+                                   a=tuple((d, q * f) for d, q in self.a), b=tuple((d, q * f) for d, q in self.b))
+
+    # ---- what a panel and a plot show of it (the design tool's adapters)
+    def point(self, key):
+        """The index, in ctrl, of the control point a variable moves (d1 and w23: P2, the first of the pair)."""
+        m = len(self.a)
+        if key in self.KEYS:
+            return {"v1": 0, "d1": m + 1, "w23": m + 1, "u4": m + 3, "v4": m + 3, "d2": m + 4, "w56": m + 4,
+                    "v7": m + 6 + len(self.b)}[key]
+        self.get(key)                                               # KeyError for a key it does not have
+        return int(key[2:]) if key[1] == "a" else m + 5 + int(key[2:])
+
+    def moves(self):
+        """For each control point of ctrl, the variables that place it."""
+        return ([("v1",)] + [(f"da{k}", f"va{k}") for k in range(1, len(self.a) + 1)]
+                + [("d1", "w23"), ("d1", "w23"), ("u4", "v4"), ("d2", "w56"), ("d2", "w56")]
+                + [(f"db{k}", f"vb{k}") for k in range(1, len(self.b) + 1)] + [("v7",)])
+
+    def names(self):
+        """For each control point of ctrl its name in a plot (None for the second of a pair)."""
+        return (["P1"] + [f"A{k}" for k in range(1, len(self.a) + 1)]
+                + [f"P2=P3 (w {self.w23:.2f})", None, "P4", f"P5=P6 (w {self.w56:.2f})", None]
+                + [f"B{k}" for k in range(1, len(self.b) + 1)] + ["P7"])
+
+    def rows(self):
+        """(key, label) of every variable from the root to the tip, for a panel's rows."""
+        def label(k):
+            return self.LABELS[k] if k in self.LABELS else f"{k[1].upper()}{k[2:]} {'d' if k[0] == 'd' else 'value'}"
+        return [(k, label(k)) for k in self.keys()]
 
 
 @dataclass
@@ -794,57 +940,87 @@ def fit_curve(r, v, r0, r1, order):
     return BladeCurve(u, vals), res
 
 
-def _two_segment_basis(r, r0, r1, u4, d1, d2, w23, w56):
-    """The matrix A with v(r_i) = A[i] @ (v1, v4, v7) for the 2-segment form."""
-    r2, r4, r5 = TwoSegmentCurve(0.0, d1, w23, u4, 0.0, d2, w56, 0.0).radii(r0, r1)
-    a = np.zeros((len(r), 3))
-    m = r <= r4
-    if m.any():
-        b = law_basis([r0, r2, r2, r4], r[m], [1.0, w23, w23, 1.0])
-        a[m, 0], a[m, 1] = b[:, 0], b[:, 1:].sum(axis=1)
-    if (~m).any():
-        b = law_basis([r4, r5, r5, r1], r[~m], [1.0, w56, w56, 1.0])
-        a[~m, 1], a[~m, 2] = b[:, :3].sum(axis=1), b[:, 3]
+def _two_segment_basis(r, r0, r1, u4, d1, d2, w23, w56, da=(), db=()):
+    """The matrix A with v(r_i) = A[i] @ (v1, v4, v7) for the 2-segment form; with points added to its segments
+    at the position fractions da and db, A[i] @ (v1, va_1 .., v4, vb_1 .., v7), TwoSegmentCurve.v's order."""
+    m, n = len(da), len(db)
+    cu = TwoSegmentCurve(0.0, d1, w23, u4, 0.0, d2, w56, 0.0, tuple((d, 0.0) for d in da),
+                         tuple((d, 0.0) for d in db))
+    x, w = cu.ctrl(r0, r1)[:, 0], cu.weights()
+    a = np.zeros((len(r), 3 + m + n))
+    left = r <= x[m + 3]                                            # up to P4
+    if left.any():
+        b = law_basis(x[:m + 4], r[left], w[:m + 4])                # P1, A1 .. Am, P2, P3, P4
+        a[left, :m + 1], a[left, m + 1] = b[:, :m + 1], b[:, m + 1:].sum(axis=1)
+    if (~left).any():
+        b = law_basis(x[m + 3:], r[~left], w[m + 3:])               # P4, P5, P6, B1 .. Bn, P7
+        a[~left, m + 1], a[~left, m + 2:] = b[:, :3].sum(axis=1), b[:, 3:]
     return a
 
 
-def fit_two_segment(r, v, r0, r1):
+def _even_fractions(k):
+    """The fractions d that place k added points evenly along their stretch: 1/(k + 1), 1/k, .., 1/2."""
+    return [1.0 / (k + 1 - i) for i in range(k)]
+
+
+def fit_two_segment(r, v, r0, r1, added=(0, 0)):
     """A 2-segment curve through the data (r, v): u4, d1, d2 and the weights by
     bounded least squares from four starts (P4 at the data's largest departure
     from the line through its ends or at mid-span; weights 0.4 or 1), the values
-    v1, v4, v7 by linear least squares at every step. Returns (curve, residuals
-    at the data)."""
+    v1, v4, v7 by linear least squares at every step. added = (m, n): with m
+    and n control points added to its segments (TwoSegmentCurve.a, .b), their
+    position fractions searched with the others, from the fits with none added
+    and the points placed evenly, and their values found with the others'.
+    Returns (curve, residuals at the data)."""
     r, v = np.asarray(r, dtype=float), np.asarray(v, dtype=float)
+    m, n = (int(q) for q in added)
     lo = [SEG_U_BOUNDS[0], SEG_D_BOUNDS[0], SEG_D_BOUNDS[0], SEG_W_BOUNDS[0], SEG_W_BOUNDS[0]]
     hi = [SEG_U_BOUNDS[1], SEG_D_BOUNDS[1], SEG_D_BOUNDS[1], SEG_W_BOUNDS[1], SEG_W_BOUNDS[1]]
 
     def solve(p):
-        a = _two_segment_basis(r, r0, r1, *p)
+        a = _two_segment_basis(r, r0, r1, *p[:5], p[5:5 + m], p[5 + m:])
         vals = np.linalg.lstsq(a, v, rcond=None)[0]
         return vals, a @ vals - v
     i = int(np.argmax(np.abs(v - np.interp(r, [r[0], r[-1]], [v[0], v[-1]]))))
     u_ext = float(np.clip((r[i] - r0) / (r1 - r0), 0.05, 0.95))
-    best = None
+    found = []
     for u0 in sorted({round(u_ext, 3), 0.5}):
         for w0 in (0.4, 1.0):
             sol = least_squares(lambda p: solve(p)[1], [u0, 0.5, 0.5, w0, w0], bounds=(lo, hi),
                                 xtol=1e-8, ftol=1e-8, gtol=1e-8, max_nfev=300)
             vals, res = solve(sol.x)
+            found.append((float(res @ res), sol.x, vals, res))
+    best = min(found, key=lambda q: q[0])
+    if m or n:                                   # the same search with the added points, from the two best fits
+        starts = []                              # without them that differ (a budget of steps: a second or two)
+        for q in sorted(found, key=lambda q: q[0]):
+            if len(starts) < 2 and all(np.abs(q[1] - s).max() > 1e-3 for s in starts):
+                starts.append(q[1])
+        lo, hi = lo + [D_BOUNDS[0]] * (m + n), hi + [D_BOUNDS[1]] * (m + n)
+        d0 = _even_fractions(m) + _even_fractions(n)
+        best = None
+        for p0 in starts:
+            sol = least_squares(lambda p: solve(p)[1], list(np.clip(p0, lo[:5], hi[:5])) + d0, bounds=(lo, hi),
+                                xtol=1e-8, ftol=1e-8, gtol=1e-8, max_nfev=max(30, 480 // (6 + m + n)))
+            vals, res = solve(sol.x)
             sse = float(res @ res)
             if best is None or sse < best[0]:
                 best = (sse, sol.x, vals, res)
-    _, (u4, d1, d2, w23, w56), (v1, v4, v7), res = best
-    return TwoSegmentCurve(float(v1), float(d1), float(w23), float(u4), float(v4), float(d2), float(w56),
-                           float(v7)), res
+    _, p, vals, res = best
+    u4, d1, d2, w23, w56 = (float(q) for q in p[:5])
+    cu = TwoSegmentCurve(0.0, d1, w23, u4, 0.0, d2, w56, 0.0, tuple((float(d), 0.0) for d in p[5:5 + m]),
+                         tuple((float(d), 0.0) for d in p[5 + m:]))
+    return cu.with_values(vals), res
 
 
 def fit_form(r, v, r0, r1, segments, order=DEFAULT_ORDER):
-    """fit_two_segment (segments 2), fit_curve of the order (segments 1), or
-    the data as it is (segments 0: a FileCurve through it)."""
+    """fit_two_segment (segments 2; order a pair, the two segments' orders: with control points added to them,
+    added_points), fit_curve of the order (segments 1), or the data as it is (segments 0: a FileCurve through
+    it)."""
     if int(segments) == 0:
         return FileCurve(np.array(r, dtype=float), np.array(v, dtype=float)), np.zeros(len(r))
     if int(segments) == 2:
-        return fit_two_segment(r, v, r0, r1)
+        return fit_two_segment(r, v, r0, r1, added_points(order))
     if int(segments) != 1:
         raise ValueError("a curve has 1 or 2 segments")
     return fit_curve(r, v, r0, r1, order)
@@ -855,7 +1031,8 @@ def fit_design(params, orders=None, segments=None):
     hub height of the file (default HUB_HEIGHT), and each distribution's rows
     from the root to the tip fitted by a curve of segments[name] segments
     (default DEFAULT_SEGMENTS; 1 segment of orders[name], default DEFAULT_ORDER;
-    0: as the file has it, a FileCurve). A file with vary lines: the
+    2 segments with orders[name] a pair: its segments' orders, control points
+    added to them; 0: as the file has it, a FileCurve). A file with vary lines: the
     distributions flagged N as the file has them, those flagged Y fitted (1 or
     2 segments). Returns (design, {curve: residuals at the rows})."""
     orders, segments = dict(orders or {}), dict(segments or {})
@@ -865,7 +1042,7 @@ def fit_design(params, orders=None, segments=None):
         seg = int(segments.get(c, DEFAULT_SEGMENTS))
         if params.vary is not None:
             seg = (seg if seg in (1, 2) else DEFAULT_SEGMENTS) if params.vary[c].on else 0
-        curves[c], res[c] = fit_form(r, vals[c], r[0], r[-1], seg, orders.get(c, DEFAULT_ORDER))
+        curves[c], res[c] = fit_form(r, vals[c], r[0], r[-1], seg, form_order(seg, orders.get(c)) if seg else None)
     radius = 0.5 * params.diameter
     hub_h = HUB_HEIGHT if params.hub_height is None else params.hub_height
     return BladeDesign(radius, float(r[0]) * radius, float(hub_h), float(r[-1]), curves,
@@ -874,14 +1051,16 @@ def fit_design(params, orders=None, segments=None):
 
 def refit_curve(design, name, order=None, segments=None, n_samples=None):
     """The design with curve `name` fitted again to its present shape: in
-    another form (segments 1 or 2) or, 1 segment, at another order (default:
-    the curve's own, DEFAULT_ORDER coming from 2 segments or the file's)."""
+    another form (segments 1 or 2) or at another order (1 segment: its order;
+    2 segments: a pair, its segments' orders with control points added to
+    them, added_points; default: the curve's own while its form stays, else
+    DEFAULT_ORDER, which for 2 segments is the form's own points)."""
     cur = design.curves[name]
     seg = cur.segments if segments is None else int(segments)
     if seg == 0:
         raise ValueError("the file's own distribution comes from the parameter file: refit_to_file")
     if order is None:
-        order = cur.order if cur.segments == 1 else DEFAULT_ORDER
+        order = cur.order if cur.segments == seg else DEFAULT_ORDER
     n = n_samples or (121 if seg == 2 else 401)
     rr = np.linspace(design.r0, design.r1, n)
     out = design.copy()
@@ -917,7 +1096,8 @@ def fit_report(params, design):
 # --------------------------------------------------------------------------
 
 def default_bounds(params, design):
-    """Bounds by group: "d" (1-segment position fractions) D_BOUNDS, "seg.d"
+    """Bounds by group: "d" (1-segment position fractions, and those of the
+    points added to a 2-segment curve) D_BOUNDS, "seg.d"
     (2-segment d1, d2) SEG_D_BOUNDS, "seg.u" (P4's position) SEG_U_BOUNDS,
     "seg.w" (the weights) from SEG_W_BOUNDS[0] to 2, or 1.5 times the largest
     fitted weight; each curve's values from the lowest to the highest of its
@@ -962,9 +1142,12 @@ class BladeSpace(REL.SpaceRelations):
     hub hub_base, hub_top, hub_x (m), then curve by
     curve (CURVES order) its own: 1 segment d1 .. d(m-1) (the fractions that
     place the inner control points), v0 (root) .. vm (tip); 2 segments v1, d1,
-    w23, u4, v4, d2, w56, v7; a distribution as the file has it (FileCurve)
+    w23, u4, v4, d2, w56, v7, and for each control point added to a segment
+    its fraction and its value, da1, va1 .. after v1 and db1, vb1 .. before v7
+    (TwoSegmentCurve.keys_of); a distribution as the file has it (FileCurve)
     none. Names "radius", "pitch.d1", "pitch.v0", ... The curves' forms
-    (segments, order; 0 the file's) are the design's.
+    (segments, order; 0 the file's; a 2-segment curve with points added: the
+    pair of its segments' orders) are the design's.
 
     bounds   overrides of default_bounds by group ("d", "seg.d", "seg.u",
              "seg.w"), curve ("pitch": its values; "pitch.d", "pitch.u",
@@ -1019,8 +1202,8 @@ class BladeSpace(REL.SpaceRelations):
             return b[k]
         if k[0] == "v":
             return b[c]
-        if self.forms[c][0] == 1:
-            return b.get(f"{c}.d", b["d"])
+        if self.forms[c][0] == 1 or k[:2] in ("da", "db"):        # 1 segment's fractions; those of the points
+            return b.get(f"{c}.d", b["d"])                         # added to a 2-segment curve
         return b.get(f"{c}.{k[0]}", b[f"seg.{k[0]}"])
 
     def __len__(self):
@@ -1080,7 +1263,8 @@ class BladeSpace(REL.SpaceRelations):
                 r, v = params.rows()
                 return FileCurve(r, v[c])
             if int(forms.get(c, 1)) == 2:
-                return TwoSegmentCurve(0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 1.0, 0.0)
+                m, k = added_points(rec.get("orders", {}).get(c, 3))
+                return TwoSegmentCurve(0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 1.0, 0.0, ((0.5, 0.0),) * m, ((0.5, 0.0),) * k)
             n = int(rec["orders"][c])
             return BladeCurve(np.linspace(0.0, 1.0, n + 1), np.zeros(n + 1))
         vals = {q["name"]: q["value"] for q in slots}
@@ -1176,16 +1360,23 @@ def _component_curve(comp, c, form, n, r, v, segments=None, orders=None, vary=No
         seg = int((segments or {}).get(c, DEFAULT_SEGMENTS))
         if vary is not None:
             seg = (seg if seg in (1, 2) else DEFAULT_SEGMENTS) if vary[c].on else 0
-        order = int((orders or {}).get(c, DEFAULT_ORDER))
+        order = form_order(seg, (orders or {}).get(c)) if seg else DEFAULT_ORDER
     else:
         seg = XF.SEGMENTS[form]
         order = n - 1 if form == "bezier1" else DEFAULT_ORDER
+        if form == "bezier2" and n is not None:                     # points added: the segments' orders
+            order = tuple(q - 1 for q in n)
+            try:
+                added_points(order)
+            except ValueError as exc:
+                raise ValueError(f"{comp.path}: the {c} curve: {exc}") from None
     keys = CURVE_TYPES[seg].keys_of(order) if seg else []
     given = [k for k in keys if f"{c}.{k}" in comp.vars]
     stray = [q for q in comp.vars if q.startswith(c + ".") and q.split(".", 1)[1] not in keys]
     if stray:
         raise ValueError(f"{comp.path}: {', '.join(stray)}: not variables of a {XF.FORM_OF[seg]} {c} curve"
-                         + (f" of {order + 1} points" if seg == 1 else ""))
+                         + (f" of {order + 1} points" if seg == 1 else
+                            f" of {order[0] + 1} and {order[1] + 1} points" if np.ndim(order) else ""))
     if given and len(given) < len(keys):
         raise ValueError(f"{comp.path}: the {c} curve has var lines for some of its variables only; missing: "
                          + ", ".join(f"{c}.{k}" for k in keys if k not in given))
@@ -1323,7 +1514,7 @@ def write_component(path, params, design, space, settings=None, name=None, notes
     comp.settings = XF.settings_text(settings, SETTING_TYPES)
     for c in CURVES:
         cu = design.curves[c]
-        comp.curves[c] = (XF.FORM_OF[cu.segments], cu.order + 1 if cu.segments == 1 else None)
+        comp.curves[c] = (XF.FORM_OF[cu.segments], form_points(cu))
     comp.vars = XF.vars_of(space, design)
     r, _ = params.rows()
     rn = design.r0 + (r - r[0]) / (r[-1] - r[0]) * (design.r1 - design.r0)

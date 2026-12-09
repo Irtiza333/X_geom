@@ -13,6 +13,8 @@ and each curve's exponent and free coefficients. The curves: nose r and tail r; 
 curves). A new order (set_order) is fitted to the file's stations while none of the curve's variables has
 changed, else to the curve's present shape. load_params reads a component file (its design and variables
 exactly; a table file's curves fitted); save_file writes the design and its variables as one (Save set-up).
+reset (9 Dec 2026) takes every variable back to the value the file gives: the curves keep their present orders
+(one changed since is fitted to the file's stations again), and bounds, free flags and relations stay.
 A variable is independent or dependent on others through a relation (xgeom_relations.AdapterRelations: relation,
 set_relation, limits; the dependent ones follow when the others move).
 
@@ -74,6 +76,27 @@ class HullAdapter(REL.AdapterRelations):
         self.meta = self.meta_of(space)             # each variable's bounds, free flag and (dependent) relation
         self.as_fitted = set(self.design.curves)    # curves still as the file has them (no variable changed)
         self._rebuild()
+        self._loaded = self.design.copy()           # the design as the file gives it (reset)
+
+    def reset(self):
+        """Every variable back to the value the file gives (the design as it was loaded), whatever was moved
+        since. The curves keep the number of control points they have now: one whose order was changed since the
+        file was read is fitted to the file's stations again at its present order, as set_order fits it; with
+        elliptical sections switched on or off since, the half-width's curves and radii start again as
+        set_elliptic gives them. Bounds, free flags and relations stay as they are (the dependent variables
+        follow), so a value may then lie outside bounds narrowed since. Returns what was done, for the status
+        bar."""
+        d = self._elliptic(self._loaded.copy(), self.elliptic)[0]
+        refitted = []
+        for c in d.curves:
+            order = self.design.curves[c].order
+            if d.curves[c].order != order:
+                d.curves[c] = self._file_fit(c, order)
+                refitted.append(c)
+        self.design = d
+        self.as_fitted = set(d.curves)
+        self._rebuild()
+        return self.reset_text(refitted)
 
     def save_file(self, path):
         """Write the design and its variables (bounds, free flags, the dependent ones' relations) as a component
@@ -204,16 +227,25 @@ class HullAdapter(REL.AdapterRelations):
         """Elliptical sections (on): the half-width r' gets curves and radii of its own, nose r' and tail r'
         fitted to the parameter file's half-widths (an axisymmetric file: copies of the r curves, r'* = r*,
         r'e = re). Off: circular sections, r' = r."""
-        d = self.design.copy()
+        d, fitted = self._elliptic(self.design.copy(), on)
+        if fitted is None:
+            return
+        self.design, self.as_fitted = d, fitted
+        self._rebuild()
+
+    def _elliptic(self, d, on):
+        """(the design d with elliptical sections on or off, the curves then as fitted to the file; None when d
+        has them so already): set_elliptic's change, and reset's on the design as loaded."""
+        fitted = set(self.as_fitted)
         if on and d.axisymmetric:
             for kind in HM.part_kinds(d.nose):
                 if self.params.axisymmetric:
                     d.curves[f"{kind}_rp"] = d.curves[f"{kind}_r"].copy()
-                    if f"{kind}_r" in self.as_fitted:
-                        self.as_fitted.add(f"{kind}_rp")
+                    if f"{kind}_r" in fitted:
+                        fitted.add(f"{kind}_rp")
                 else:
                     d.curves[f"{kind}_rp"] = self._file_fit(f"{kind}_rp", HM.DEFAULT_ORDER)
-                    self.as_fitted.add(f"{kind}_rp")
+                    fitted.add(f"{kind}_rp")
             if self.params.axisymmetric:
                 d.rp, d.rpe = d.r, d.re
             else:
@@ -221,12 +253,11 @@ class HullAdapter(REL.AdapterRelations):
         elif not on and not d.axisymmetric:
             for kind in HM.part_kinds(d.nose):
                 d.curves.pop(f"{kind}_rp")
-                self.as_fitted.discard(f"{kind}_rp")
+                fitted.discard(f"{kind}_rp")
             d.rp = d.rpe = None
         else:
-            return
-        self.design = d
-        self._rebuild()
+            return d, None
+        return d, fitted
 
     # ---------------------------------------------------------------- rows
     def global_rows(self):

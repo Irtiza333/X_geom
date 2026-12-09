@@ -752,10 +752,13 @@ FORM_LABELS = {0: "as the table has it", 1: "1 segment", 2: "2 segments", 3: "2 
 
 
 def zero_curve(segments=1, order=CHANGE_ORDER):
-    """A curve that is 0 along the whole span: evenly placed control points (1 segment), P4 at mid-span (2), the
-    joint at mid-span (smooth 2 segments)."""
+    """A curve that is 0 along the whole span: evenly placed control points (1 segment), P4 at mid-span (2; with
+    order a pair, its segments' orders: the points added to them placed evenly), the joint at mid-span (smooth 2
+    segments)."""
     if int(segments) == 2:
-        return TwoSegmentCurve(0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 1.0, 0.0)
+        m, n = BM.added_points(order)
+        return TwoSegmentCurve(0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 1.0, 0.0, tuple((d, 0.0) for d in BM._even_fractions(m)),
+                               tuple((d, 0.0) for d in BM._even_fractions(n)))
     if int(segments) == 3:
         return SmoothTwoSegmentCurve(0.0, 1.0 / 3.0, 0.5, 0.0, 0.5, 0.0, 1.0 / 3.0, 0.5, 0.0, 0.0)
     return BladeCurve(np.linspace(0.0, 1.0, int(order) + 1), np.zeros(int(order) + 1))
@@ -885,9 +888,8 @@ def _pin_root(curve, eta, v):
         vals, _ = fit_values(curve.u, eta, v, pinned={0: 0.0})
         return BladeCurve(np.array(curve.u, dtype=float), vals)
     a = BM._two_segment_basis(np.asarray(eta, dtype=float), 0.0, 1.0, curve.u4, curve.d1, curve.d2, curve.w23,
-                              curve.w56)
-    v4, v7 = np.linalg.lstsq(a[:, 1:], np.asarray(v, dtype=float), rcond=None)[0]
-    return dataclasses.replace(curve, v1=0.0, v4=float(v4), v7=float(v7))
+                              curve.w56, [d for d, _ in curve.a], [d for d, _ in curve.b])
+    return curve.with_values(np.r_[0.0, np.linalg.lstsq(a[:, 1:], np.asarray(v, dtype=float), rcond=None)[0]])
 
 
 def fit_stations(params):
@@ -900,10 +902,9 @@ def fit_curve_to(eta, v, name, segments=DEFAULT_SEGMENTS, order=None, flat=False
     pinned at 0 for sweep and rake; a curve that is 0 along the span when the data is. flat (a blended wing
     body): flat at the root, 1 segment (fit_flat_curve) or smooth 2 segments (segments 3, fit_smooth_two); the
     2-segment form with zero slope at P4 is refused (it cannot be flat at the root)."""
-    if order is None:
-        order = DEFAULT_ORDER if name in CURVES else CHANGE_ORDER
-    v = np.asarray(v, dtype=float)
     seg = int(segments)
+    order = BM.form_order(seg, order, DEFAULT_ORDER if name in CURVES else CHANGE_ORDER)   # 2 segments: a pair or 3
+    v = np.asarray(v, dtype=float)
     if flat and seg == 2:
         raise ValueError(f"{name}: a blended wing body's curves are flat at the centre line: 1 segment or 2 smooth "
                          f"ones (smooth2), not the 2-segment form with zero slope at P4 (bezier2)")
@@ -953,12 +954,13 @@ def fit_design(params, orders=None, segments=None, changes=None):
 
 def refit_curve(design, name, order=None, segments=None, n_samples=None):
     """The design with curve `name` fitted again to its present shape: in another form (segments 1 or 2, 3 the
-    smooth 2 segments) or, 1 segment, at another order (default: the curve's own, DEFAULT_ORDER coming from 2
-    segments); flat at the root when the design is."""
+    smooth 2 segments) or at another order (1 segment: its order; 2 segments: a pair, its segments' orders with
+    control points added to them; default: the curve's own while its form stays, else DEFAULT_ORDER, CHANGE_ORDER
+    for a change, which for 2 segments is the form's own points); flat at the root when the design is."""
     cur = design.curves[name]
     seg = cur.segments if segments is None else int(segments)
     if order is None:
-        order = cur.order if cur.segments == 1 else (DEFAULT_ORDER if name in CURVES else CHANGE_ORDER)
+        order = cur.order if cur.segments == seg else (DEFAULT_ORDER if name in CURVES else CHANGE_ORDER)
     eta = np.linspace(0.0, 1.0, n_samples or (121 if seg in (2, 3) else 401))
     out = design.copy()
     out.curves[name] = fit_curve_to(eta, design.at(name, eta), name, seg, order, design.flat)
@@ -1061,7 +1063,8 @@ class WingSpace(REL.SpaceRelations):
 
     The slots: "span" (mm), then curve by curve (design.names order) its own: 1 segment d1 .. d(m-1) (the
     fractions that place the inner control points), v0 (root) .. vm (tip); 2 segments v1, d1, w23, u4, v4, d2,
-    w56, v7; smooth 2 segments v0, d1, d2, v2, u3, v3, d4, d5, v5, v6; the root values of sweep and rake are
+    w56, v7, and da1, va1 .., db1, vb1 .. of the control points added to its segments (blade_modify.
+    TwoSegmentCurve); smooth 2 segments v0, d1, d2, v2, u3, v3, d4, d5, v5, v6; the root values of sweep and rake are
     pinned at 0 and no slots, nor (a blended wing body, flat at its centre line) a 1-segment curve's v1, tied to
     its v0; a curve as the file has it (form 0, 'table') none. Names "span", "chord.d1", "chord.v0", ... The
     curves' forms (segments, order) and the number of change points are the design's.
@@ -1109,8 +1112,8 @@ class WingSpace(REL.SpaceRelations):
             return b[k]
         if k[0] == "v":
             return b[c]
-        if self.forms[c][0] == 1:
-            return b.get(f"{c}.d", b["d"])
+        if self.forms[c][0] == 1 or k[:2] in ("da", "db"):   # 1 segment's fractions; those of the points added
+            return b.get(f"{c}.d", b["d"])                    # to a 2-segment curve
         if self.forms[c][0] == 3:                            # smooth 2 segments: d as 1 segment's, the joint u3
             return b.get(f"{c}.d", b["d"]) if k[0] == "d" else b.get(f"{c}.u", b["smooth.u"])
         return b.get(f"{c}.{k[0]}", b[f"seg.{k[0]}"])
@@ -1241,11 +1244,16 @@ def _component_design(comp, params, orders=None, segments=None):
         form, n = comp.curves.get(c, (None, None))
         if form is None:
             seg = int((segments or {}).get(c, DEFAULT_SEGMENTS))
-            order = (orders or {}).get(c)
-            order = int(order) if order is not None else (DEFAULT_ORDER if c in CURVES else CHANGE_ORDER)
+            order = BM.form_order(seg, (orders or {}).get(c), DEFAULT_ORDER if c in CURVES else CHANGE_ORDER)
         else:
             seg = XF.SEGMENTS[form]
             order = n - 1 if form == "bezier1" else 3
+            if form == "bezier2" and n is not None:          # points added: the segments' orders
+                order = tuple(q - 1 for q in n)
+                try:
+                    BM.added_points(order)
+                except ValueError as exc:
+                    raise ValueError(f"{path}: the {c} curve: {exc}") from None
         if params.flat and seg == 2:
             raise ValueError(f"{path}: the {c} curve: a blended wing body's curves are flat at the centre line: "
                              f"bezier1 or smooth2, not bezier2")
@@ -1254,7 +1262,8 @@ def _component_design(comp, params, orders=None, segments=None):
         stray = [q for q in comp.vars if q.startswith(c + ".") and q.split(".", 1)[1] not in need]
         if stray:
             raise ValueError(f"{path}: {', '.join(stray)}: not variables of a {XF.FORM_OF[seg]} {c} curve"
-                             + (f" of {order + 1} points" if seg == 1 else "")
+                             + (f" of {order + 1} points" if seg == 1 else
+                                f" of {order[0] + 1} and {order[1] + 1} points" if np.ndim(order) else "")
                              + (" (its root value is pinned at 0)" if c in PINNED and seg else "")
                              + (" (C1's value is C0's: flat at the centre line)" if params.flat and seg == 1 else ""))
         if given and len(given) < len(need):
@@ -1342,7 +1351,7 @@ def write_component(path, params, design, space, settings=None, name=None, notes
     order = list(XF.CURVE_COLUMNS[kind]) + list(change_names(design.changes))     # the table's order
     for c in order:
         cu = design.curves[c]
-        comp.curves[c] = (XF.FORM_OF[cu.segments], cu.order + 1 if cu.segments == 1 else None)
+        comp.curves[c] = (XF.FORM_OF[cu.segments], BM.form_points(cu))
     comp.vars = XF.vars_of(space, design)
     eta = np.round(np.asarray(params.eta, dtype=float), XF.DECIMALS[kind])
     eta[0], eta[-1] = 0.0, 1.0

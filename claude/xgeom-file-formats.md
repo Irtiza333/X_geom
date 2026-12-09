@@ -112,10 +112,11 @@ Header lines:
   far, 2: its `rake/D` is the generator rake (Rules, below).
 - Geometry and settings keys, per kind (below). An unknown key is an error.
 - `# curve <name> <form>`: `table` (the column as it is: the cubic spline through the rows, no variables),
-  `bezier1 <points>`, `bezier2` (x_blade's form, P1 to P7), `smooth2` (a blended wing body's: two cubic
-  segments joined smoothly, flat at the centre line, P0 to P6), and for the hull `cst <order>`. For the rudder
-  modified below H, `bezier1 <points>` and then how the curve meets the original at H, `G1` or `G0`, or its two
-  bounding laws (kind `rudder_h`, below).
+  `bezier1 <points>`, `bezier2` (x_blade's form, P1 to P7; `bezier2 <points of its first segment> <of its
+  second>` with control points added to its segments, 9 Dec 2026: Rules, below), `smooth2` (a blended wing
+  body's: two cubic segments joined smoothly, flat at the centre line, P0 to P6), and for the hull `cst
+  <order>`. For the rudder modified below H, `bezier1 <points>` and then how the curve meets the original at
+  H, `G1` or `G0`, or its two bounding laws (kind `rudder_h`, below).
 - `# var <name> <value> <low> <high> <Y|N> [<relation>, ...]`: one line per variable, the same in every kind: Y
   free, N held (the value and the bounds written to 12 figures; the bounds had 10 until 26 Nov 2026, when a
   variable on a bound of more figures could read back beside it). low and high are each a number, or an
@@ -286,6 +287,31 @@ Rules:
   (default 40) is how many closed loops over the cap the XCAD file gets after the sections, at the heights
   0.995 (1 - (1 - k/n)^2) of the cap; the loft's tip patch covers them (xcad_loft.py). BB2's
   `bb2/outputs/bb2_sternplane.txt` carries `cap scaled` fitted to the IGES (bb2_aft_setup.py; `claude/bb2.md`).
+- `bezier2` with control points added (9 Dec 2026, the user: the 2-segment curves need "the capability to add
+  control points too, to either segment separately"; blade, rudder, fin, wing). The form's own points are P1
+  (the root), P2 = P3, P4, P5 = P6, P7 (the tip): 4 control points a segment, P1 .. P4 and P4 .. P7. The curve
+  line may give the control points of each segment, `# curve pitch bezier2 5 4`: each one more than 4 is a free
+  control point added to that segment, of weight 1. A1, A2, .. lie between the root P1 and P2 = P3, B1, B2, ..
+  between P5 = P6 and the tip P7, each with two var lines, its place and its value:
+
+  ```
+  # curve  pitch      bezier2 5 4
+  # var    pitch.v1   1.2414  0.60   1.25  Y
+  # var    pitch.da1  0.5     0.01   0.99  Y      A1: the fraction of the way from P1 to P2 = P3
+  # var    pitch.va1  1.26    0.28   1.64  Y      A1's value
+  # var    pitch.d1   0.35    0.01   1     Y
+  # ...                                           w23, u4, v4, d2, w56 as before; then db1, vb1 .. of B1 ..
+  # var    pitch.v7   0.62    0.28   1.64  Y
+  ```
+
+  `da<k>` (and `db<k>`) is the fraction of the way from the point before it (P1 for A1, P5 = P6 for B1) to the
+  end of its stretch (P2 = P3 for the A points, the tip for the B points), so any values in 0 .. 1 keep the
+  points in order. The segments are then rational Beziers of orders 3 + m and 3 + n: P1 A1 .. Am P2 P3 P4 and
+  P4 P5 P6 B1 .. Bn P7. The form's own points keep their places, their weights (w23, w56) and the zero slope
+  at P4, and their var lines are unchanged. Plain `bezier2` is 4 and 4 (`bezier2 4 4` reads as that), and is
+  what a curve with none added writes: a file without added points is the same bytes as before. At most 10
+  control points a segment (`blade_modify.SEG_POINTS`). In a file that has such a curve the title line of the
+  curves block says what the two numbers are. Not for the blended wing body's `smooth2`.
 - kind `bwb` (a blended wing body, 20 Nov 2026; the sample `bwb_glider.txt`, the underwater glider of Ye, Wang
   and Pan 2021): the wing's layout over the half-span, `span_mm` the half-span, eta 0 the centre line. Every
   curve is flat at the centre line: forms `table` (the monotone cubic through the rows and their mirror image),
@@ -674,6 +700,18 @@ Code: `xgeom_space.py`, `Initial_sampling.py`, `xgeom_headless.py`, `pipeline_co
   since 26 Nov 2026 (its File box in the place of the Set-up box: the set-up file, the original it names, Load
   ... and From CAD ...; Save set-up's dialog opens on the output folder and the case when the design came from
   no file). `--file` takes any component's file; `--space` is gone, and a JSON file is refused by name.
+- Reset (9 Dec 2026, the user: "for every component add a reset button that will take the slider values back
+  to their original (table values)"): a button in every component's File box, beside Load .... Every variable
+  goes back to the value the file gives, the design as it was loaded, whatever was moved since. The curves keep
+  the forms they have now: one whose segments or control points were changed since the file was read is fitted
+  to the file's table again in its present form. The bounds, the free flags and the relations stay; a value
+  that the bounds of now leave out is named in the status bar. The file on disk is not read again, and Save
+  set-up in between does not change what Reset goes back to. Adapters: `reset()`.
+- A 2-segment curve's Curve box has two boxes, control points P1 to P4 and P4 to P7, 4 each to start with (9
+  Dec 2026). A larger number adds free control points to that segment (Rules, above) and fits the curve again:
+  to the file's table while none of its variables has changed, else to its present shape; its variables start
+  afresh (default bounds, free as the curve was), as with any change of form. Adapters: `segment_points(curve)`,
+  `set_segment_points(curve, first, second)`.
 - Each variable's row: free | name | low | slider | high | value | where | dep (24 Nov 2026). The name is
   what an expression calls the variable. The low and high boxes take a number or an expression of other
   variables (`v1`, `0.9*chord.v0`; 25 Nov 2026): a dependent bound, shown in the box as the tool writes it, and
@@ -941,3 +979,17 @@ clearance check); the MSc blade's root section moves by 1.3 mm, nothing else. `x
 `<case>_cad.json` has `faces`, `source_md5` and `setup_md5`; `xgeom_headless.faces_report`;
 `xgeom_space.Space.mismatch(path, x)`, `same_file`, `SAME`. A sample file that is not its table's row stops
 `Initial_sampling.py` and `xgeom_headless.py --round` (SystemExit). No file key is new or changed.
+
+9 Dec 2026: control points added to either segment of a `bezier2` curve, and Reset in every File box (Rules and
+GUI, above). For the web app: additive. A curve line may read `bezier2 <n1> <n2>`;
+`xgeom_files.Component.curves` then holds `("bezier2", (n1, n2))` in the place of `("bezier2", None)`, and the
+curve has var lines `da<k>`, `va<k>`, `db<k>`, `vb<k>` beside its eight. A file without added points is written
+as before, byte for byte (the samples are unchanged); one with them needs this version to read (an older reader:
+`bezier2 takes no number`). `blade_modify.TwoSegmentCurve` has two more fields with defaults (`a`, `b`: the
+added points as (d, v) pairs), its `order` is 3 as before or the pair of its segments' orders, and it gives its
+own rows, labels and control-point indices (`rows()`, `names()`, `point(key)`, `moves()`);
+`xgeom_blade.TWO_SEGMENT_ROWS` and `TWO_SEGMENT_POINT` (and `xgeom_wing`'s) are gone. New adapter methods:
+`reset()` (every adapter), `segment_points(curve)`, `set_segment_points(curve, first, second)` and
+`segment_points_range` (blade, wing, fin, planar rudder); `set_order` on a 2-segment curve still raises
+ValueError. `design.ctrl(curve)` has more rows for a curve with added points (P1, A1 .., P2, P3, P4, P5, P6, B1
+.., P7). No key, kind or `preview()` entry changed.

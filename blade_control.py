@@ -67,7 +67,9 @@ settings = BladeSettings( # SET PARAMETERS HERE
 #      at P4's value (zero slope at P4); variables v1, d1, w23, u4, v4, d2, w56, v7
 #   1  one Bezier C0 (root) .. Cm (tip); variables d1 .. d(m-1), v0 .. vm
 SEGMENTS = {}
-# 1-segment curves: number of control points - 1 (not named: 5)
+# 1-segment curves: number of control points - 1 (not named: 5). A 2-segment curve: a pair, its segments' orders,
+# to add control points to them, e.g. "pitch": (4, 3) for one more between the root and P2 = P3 (not named: its
+# own points, (3, 3))
 ORDERS = {}
 # the distributions (and globals "radius", "hub_radius", "hub_height") free when PARAMS has no vary line (with
 # vary lines, the ones flagged Y)

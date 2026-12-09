@@ -15,14 +15,17 @@ line.
 A wing or a fin starts from a component file: the span, the airfoil, the pitch axis and the spanwise table.
 Its variables: the span (mm), and each distribution (chord, sweep, rake, pitch, thickness, camber) and each
 section change (dt1 .. dtk of the thickness, dc1 .. dck of the camber line) as a Bezier curve over the span
-fraction eta, fitted to the file, of 1 or 2 segments as the blade's (xgeom_blade.py), or as the table has it
+fraction eta, fitted to the file, of 1 or 2 segments as the blade's (xgeom_blade.py; set_segment_points adds
+control points to either segment of a 2-segment curve, 9 Dec 2026), or as the table has it
 (form 0, "table": the cubic spline through its rows, no variables). The root values of sweep and rake are
 pinned at 0: the root's LE is the origin. A change of the span stretches the curves over it, their values
 staying. A new form or order is fitted to the parameter file while none of the curve's variables has changed,
 else to the curve's present shape. set_changes sets the number of change points along the chord (0 to 8): the
 changes are carried over, exactly when there are more of them. set_sections sets the sections of the XCAD file.
 load_params reads a component file (its design, variables and settings exactly; a table file's curves fitted);
-save_file writes the design, its variables and the settings as one (Save set-up). A variable is independent or
+save_file writes the design, its variables and the settings as one (Save set-up). reset (9 Dec 2026) takes every
+variable back to the value the file gives: the curves keep their present forms (one changed since is fitted to
+the file's table again), and bounds, free flags and relations stay. A variable is independent or
 dependent on others through a relation (xgeom_relations.AdapterRelations: relation, set_relation, limits; the
 dependent ones follow when the others move).
 
@@ -40,6 +43,7 @@ import time
 
 import numpy as np
 
+import blade_modify as BM
 import wing_modify as WM
 import xgeom_relations as REL
 from xgeom_common import BLUE, GREY, GRID, INK2, RED, SECTION_COLORS, Row, fit_box, keep_fitted
@@ -55,9 +59,6 @@ ROLES = {"wing": {"name": "Wing", "params": "wing.txt", "out_dir": os.path.join(
          "fin": {"name": "Fin", "params": "fin.txt", "out_dir": os.path.join("outputs", "fin")},
          "rudder": {"name": "Rudder", "params": None, "out_dir": os.path.join("outputs", "rudder_planar")},
          "bwb": {"name": "Blended wing body", "params": "bwb_glider.txt", "out_dir": os.path.join("outputs", "bwb")}}
-TWO_SEGMENT_ROWS = (("v1", "P1 value (root)"), ("d1", "P2=P3 d1"), ("w23", "P2=P3 weight"), ("u4", "P4 position"),
-                    ("v4", "P4 value"), ("d2", "P5=P6 d2"), ("w56", "P5=P6 weight"), ("v7", "P7 value (tip)"))
-TWO_SEGMENT_POINT = {"v1": 0, "d1": 1, "w23": 1, "u4": 3, "v4": 3, "d2": 4, "w56": 4, "v7": 6}
 SMOOTH_ROWS = (("v0", "P0 = P1 value (centre line)"), ("d1", "P1 d"), ("d2", "P2 d"), ("v2", "P2 value"),
                ("u3", "P3 position"), ("v3", "P3 value"), ("d4", "P4 d"), ("d5", "P5 d"), ("v5", "P5 value"),
                ("v6", "P6 value (tip)"))      # smooth 2 segments (a blended wing body's): P4's value from the slope
@@ -70,6 +71,7 @@ class WingAdapter(REL.AdapterRelations):
     joins = False                 # the curves have no join to switch
     segment_choice = True         # each curve 1 or 2 segments, or as the table has it (0)
     segment_options = (0, 1, 2)   # 0: as the table has it ("table"); 3: 2 smooth segments (a blended wing body)
+    segment_points_range = BM.SEG_POINTS   # the control points a segment of a 2-segment curve may have
     build_label = "CAD"
     role = "wing"
     free_start = FREE             # the curves free in a table file (with no var lines)
@@ -96,6 +98,35 @@ class WingAdapter(REL.AdapterRelations):
         self.as_fitted = set(self.design.names)     # curves still as the file has them (no variable changed)
         self._rebuild()
         self._original = None
+        self._loaded = self.design.copy()           # the design as the file gives it (reset)
+
+    def reset(self):
+        """Every variable back to the value the file gives (the design as it was loaded), whatever was moved
+        since. The curves keep the forms they have now: one whose form (segments, control points) was changed
+        since the file was read is fitted to the file's table again in its present form, as a change of form
+        fits it; with another number of change points than the file's, the file's changes are carried over to
+        it (wing_modify.with_changes, as set_changes does). Bounds, free flags and relations stay as they are
+        (the dependent variables follow), so a value may then lie outside bounds narrowed since. Returns what
+        was done, for the status bar."""
+        d = self._loaded.copy()
+        carried = set()
+        if d.changes != self.design.changes:        # the changes are no longer the file's own curves
+            d = WM.with_changes(d, self.design.changes)
+            carried = set(WM.change_names(d.changes))
+        refitted = []
+        for c in self.design.names:
+            cur, old = self.design.curves[c], d.curves[c]
+            if (cur.segments, cur.order) == (old.segments, old.order):
+                continue
+            if c in carried and cur.segments:       # fitted to the changes as carried over
+                d = WM.refit_curve(d, c, order=cur.order, segments=cur.segments)
+            else:
+                d = WM.refit_to_file(self.params, d, c, cur.segments, cur.order)
+            refitted.append(c)
+        self.design = d
+        self.as_fitted = set(d.names) - carried
+        self._rebuild()
+        return self.reset_text(refitted)
 
     def save_file(self, path):
         """Write the design, its variables (bounds, free flags, the dependent ones' relations) and the settings
@@ -220,10 +251,37 @@ class WingAdapter(REL.AdapterRelations):
         if self.segments(curve) == 3:
             raise ValueError("a smooth 2-segment curve has its 7 control points P0 .. P6")
         if self.segments(curve) != 1:
-            raise ValueError("a 2-segment curve has its 7 control points P1 .. P7")
+            raise ValueError("a 2-segment curve has its control points P1 .. P7; set_segment_points adds some to "
+                             "either segment")
         if not 1 <= order <= MAX_ORDER:
             raise ValueError(f"the order must lie in 1 .. {MAX_ORDER}")
         return self._refit(curve, 1, order)
+
+    def segment_points(self, curve):
+        """(first, second): the control points of the two segments of a 2-segment curve, 4 and 4 the form's own
+        (P1 .. P4 and P4 .. P7), more with points added; None for a curve of another form."""
+        cu = self.design.curves[curve]
+        if cu.segments != 2:
+            return None
+        m, n = BM.added_points(cu.order)
+        return 4 + m, 4 + n
+
+    def set_segment_points(self, curve, first, second):
+        """The control points of each segment of a 2-segment curve: 4 (the form's own) up to
+        blade_modify.SEG_POINTS[1]. Each one more adds a free control point to that segment, with a position
+        fraction and a value: A1 .. between the root P1 and P2 = P3 on the first, B1 .. between P5 = P6 and the
+        tip P7 on the second (variables da1, va1, ..; db1, vb1, ..); the form's own points, their weights and
+        the zero slope at P4 stay (blade_modify.TwoSegmentCurve). The curve is fitted again (_refit), its
+        variables renewed. Returns what was done."""
+        if self.segments(curve) != 2:
+            raise ValueError("control points are added to the segments of a 2-segment curve: 2 segments first")
+        first, second = int(first), int(second)
+        lo, hi = BM.SEG_POINTS
+        if not (lo <= first <= hi and lo <= second <= hi):
+            raise ValueError(f"a segment of a 2-segment curve has {lo} .. {hi} control points")
+        if (first, second) == self.segment_points(curve):
+            return "unchanged"
+        return self._refit(curve, 2, BM.two_segment_order(first - lo, second - lo))
 
     def order(self, curve):
         return self.design.curves[curve].order
@@ -290,9 +348,9 @@ class WingAdapter(REL.AdapterRelations):
         digits = DIGITS.get(curve, 5)
         pinned = curve in WM.PINNED
         root_text = "0: the centre line's LE is the origin" if flat else "0: the root's LE is the origin"
-        if cu.segments == 2:
+        if cu.segments == 2:                        # P1 .. P7, the points added to its segments among them
             return [Row("pinned", label, text=root_text) if pinned and k == "v1" else
-                    Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in TWO_SEGMENT_ROWS]
+                    Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in cu.rows()]
         if cu.segments == 3:
             return [Row("pinned", label, text=root_text) if pinned and k == "v0" else
                     Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in SMOOTH_ROWS]
@@ -319,7 +377,7 @@ class WingAdapter(REL.AdapterRelations):
             return f"S {halves * WM._integrate(d.at('chord', ee), ee) * d.span / 100.0:.0f} cm2"
         curve, key = name.split(".")
         seg = self.segments(curve)
-        k = (TWO_SEGMENT_POINT[key] if seg == 2 else WM.SmoothTwoSegmentCurve.POINT[key] if seg == 3 else
+        k = (d.curves[curve].point(key) if seg == 2 else WM.SmoothTwoSegmentCurve.POINT[key] if seg == 3 else
              int(key[1:]))
         return f"y {d.ctrl(curve)[k, 0] * d.span:.1f}"
 
@@ -330,8 +388,7 @@ class WingAdapter(REL.AdapterRelations):
             return np.zeros(len(cu.r), dtype=bool)
         free = {k: self.varies(f"{curve}.{k}") for k in cu.keys() if f"{curve}.{k}" in self.meta}
         if cu.segments == 2:
-            groups = (("v1",), ("d1", "w23"), ("d1", "w23"), ("u4", "v4"), ("d2", "w56"), ("d2", "w56"), ("v7",))
-            return np.array([any(free.get(k, False) for k in g) for g in groups])
+            return np.array([any(free.get(k, False) for k in g) for g in cu.moves()])
         if cu.segments == 3:
             return np.array([any(free.get(k, False) for k in g) for g in SMOOTH_MOVES])
         n = cu.order
@@ -372,8 +429,15 @@ class WingAdapter(REL.AdapterRelations):
         if curve in WM.PINNED:
             what += " (the centre line's value pinned at 0)" if self.params.flat else " (the root's value pinned at 0)"
         if self.segments(curve) == 2:
-            return (f"{what}, 2 rational cubic Bezier segments P1-P4 and P4-P7: P2 = P3 and P5 = P6 at P4's value, "
-                    f"so zero slope at P4; {diff}")
+            m, n = BM.added_points(self.order(curve))
+            more = ("" if not m and not n else "; added: "
+                    + " and ".join(t for t in (f"A1 .. A{m}"[:2 if m == 1 else None] + " between the root and P2 = P3"
+                                               if m else "",
+                                               f"B1 .. B{n}"[:2 if n == 1 else None] + " between P5 = P6 and the tip"
+                                               if n else "") if t)
+                    + ", free points each placed by its fraction d of the way from the point before it")
+            return (f"{what}, 2 rational " + ("cubic " if not m and not n else "") + "Bezier segments P1-P4 and "
+                    f"P4-P7: P2 = P3 and P5 = P6 at P4's value, so zero slope at P4{more}; {diff}")
         if self.segments(curve) == 3:
             return (f"{what}, 2 cubic Bezier segments P0-P3 and P3-P6 joined smoothly at P3 (P4 on the line P2 P3: "
                     f"the slopes match), flat at the centre line (P1 at P0's value); {diff}")
@@ -666,8 +730,8 @@ class WingViews:
         if pinned.any():
             ax.plot(p[pinned, 1], y[pinned], "s", color=RED, ms=6, mfc="white",
                     label="pinned (centre line's LE)" if pv.get("mirror") else "pinned (root LE)")
-        if cu.segments == 2:
-            labels = ("P1", f"P2=P3 (w {cu.w23:.2f})", None, "P4", f"P5=P6 (w {cu.w56:.2f})", None, "P7")
+        if cu.segments == 2:                               # P1, A1 .., P2=P3, P4, P5=P6, B1 .., P7
+            labels = cu.names()
         elif cu.segments == 3:                             # smooth 2 segments: P0 .. P6, the joint P3
             labels = ("P0", "P1", "P2", "P3 (joint)", "P4", "P5", "P6")
         else:

@@ -193,7 +193,11 @@ Left panel (blade)
               at the root .. Cm at the tip, as many as set) or 2 segments
               (x_blade's form: rational cubics P1 .. P4 and P4 .. P7, P2 = P3 and
               P5 = P6 at P4's value, so zero slope at P4; the weights w23 and w56
-              are variables) or table (the distribution as the file's table has
+              are variables; control points P1 to P4 and P4 to P7, 4 each to
+              start with: more adds free control points to that segment, A1 ..
+              between P1 and P2 = P3 or B1 .. between P5 = P6 and P7, each with
+              its d and its value, and the form's own points stay; 9 Dec 2026)
+              or table (the distribution as the file's table has
               it, the cubic spline through its rows: no variables, the picker
               notes "(table)"). Switching, or a new number of control points,
               refits the curve: to the file's table while none of its variables
@@ -246,7 +250,9 @@ Each variable:  free | name | low | slider | high | value | where | dep
               curve goes by its full name (chord.v1), as the set-up files have it
     d         the position of a control point, as the fraction d of the span
               left (rudder: below the point above it; blade: up to the tip;
-              blade, 2 segments: d1 from P4 to the root, d2 from P4 to the tip)
+              blade, 2 segments: d1 from P4 to the root, d2 from P4 to the tip;
+              a point added to a segment: the fraction of the way from the
+              point before it to P2 = P3 (A1 ..) or to the tip (B1 ..))
     dx        rudder LE control point: x offset from the original LE, mm (negative forward)
     value     rudder: a section coordinate, fraction of the sharp chord;
               blade: the distribution's value (P/D, c/D, t/c, f/c, deg, rake/D);
@@ -309,7 +315,12 @@ variable with its value, bounds, free flag and, a dependent one, its relation;
 each curve's form and points, the settings, the table; xgeom_files.py): a dialog
 opens on the file it came from.
 Load ... and --file read it back exactly; the
-optimiser reads it (blade_modify.load_component, wing_modify.load_component,
+Reset button of every component's File box (9 Dec 2026) takes every variable of
+the component back to the value its file gives, whatever was moved since: the
+curves keep their forms (one whose segments or control points were changed
+since is fitted to the file's table again in the form it has now), and the
+bounds, the free flags and the relations stay as they are. The
+optimiser reads the set-up (blade_modify.load_component, wing_modify.load_component,
 hull_modify.load_component, rudder_modify.load_component, xgeom_files.load). The
 rudder modified below H is a component as the others (26 Nov 2026; kind
 rudder_h: the original's files, the curves with their join at H or their laws,
@@ -1130,8 +1141,21 @@ class App:
                 ttk.Radiobutton(top, text=text, value=n, variable=self.nseg,
                                 command=self.on_segments).pack(side="left")
         if nseg == 2:
-            ttk.Label(top, text="P1 .. P7: P2 = P3 and P5 = P6 at P4's value (zero slope at P4)",
-                      foreground=INK2).pack(side="left", padx=8)
+            pts = ad.segment_points(c) if hasattr(ad, "set_segment_points") else None
+            if pts:                                                  # 4: the form's own; more: points added
+                lo, hi = getattr(ad, "segment_points_range", (4, 10))
+                self.seg_pts = []
+                for text, n in (("control points  P1 to P4", pts[0]), ("P4 to P7", pts[1])):
+                    ttk.Label(top, text=text).pack(side="left", padx=(10, 2))
+                    sb = ttk.Spinbox(top, from_=lo, to=hi, width=3, command=self.on_segment_points)
+                    sb.set(n)
+                    sb.bind("<Return>", self.on_segment_points)
+                    sb.pack(side="left")
+                    self.seg_pts.append(sb)
+            ttk.Label(box, text="P1 .. P7: P2 = P3 and P5 = P6 at P4's value (zero slope at P4)"
+                                + ("; more than 4 control points on a segment add free points to it: A1 .. between "
+                                   "P1 and P2 = P3, B1 .. between P5 = P6 and P7" if pts else ""),
+                      foreground=INK2, wraplength=560, justify="left").pack(fill="x", padx=4)
         elif nseg == 3:
             ttk.Label(top, text="P0 .. P6: two cubics joined smoothly at P3, flat at the centre line",
                       foreground=INK2).pack(side="left", padx=8)
@@ -1283,6 +1307,22 @@ class App:
             self.after_change(structure=True)
             if isinstance(msg, str):
                 self._note = f"{c}: {n + 1} control points, {msg}"
+
+    def on_segment_points(self, _event=None):
+        """Blade, wing, fin: the control points of each segment of the picked 2-segment curve (4: the form's
+        own; more: free points added to that segment), the curve fitted again."""
+        c = self.curve.get()
+        try:
+            n = tuple(int(sb.get()) for sb in self.seg_pts)
+        except ValueError:
+            return
+        except tk.TclError:                                          # the boxes are gone (panel rebuilt)
+            return
+        if n != self.ad.segment_points(c):
+            msg = self.guard(lambda: self.ad.set_segment_points(c, *n))
+            self.after_change(structure=True)
+            if isinstance(msg, str):
+                self._note = f"{c}: {n[0]} and {n[1]} control points on its segments, {msg}"
 
     def on_segments(self):
         """Blade, wing, fin: the picked curve as 1 or 2 segments, fitted again, or as the table has it (0)."""
@@ -1841,6 +1881,15 @@ class App:
             self.rebuild_panel()
             self.say(f"set-up saved: {path}")
 
+    def on_reset(self):
+        """Reset: every variable of the component back to the value its file gives, whatever was moved since
+        (the adapter's reset): the curves keep their forms, one changed since fitted to the file again, and the
+        bounds, the free flags and the relations stay as they are."""
+        msg = self.guard(lambda: self.ad.reset())
+        self.after_change(structure=True)
+        if isinstance(msg, str):
+            self._note = f"reset: {msg}"
+
     def on_load_params(self):
         """Load ...: a component file takes the place of the design in the tool, and the whole panel follows
         it. The Rudder slot: a planar rudder's file (kind rudder) becomes the original of the model modified
@@ -2092,7 +2141,8 @@ def rudder_panel(app):
 
 def file_box(app, path, info):
     """The panel's first box: the component's file (relative to this folder when inside it), what it holds,
-    and Load ... (Save set-up below writes it)."""
+    Load ... (Save set-up below writes it), From CAD ... where the component has an extraction, and Reset
+    (every variable back to the value the file gives)."""
     box = ttk.LabelFrame(app.panel, text="File")
     box.pack(fill="x", padx=6, pady=4)
     ttk.Label(box, text=os.path.relpath(path, HERE) if path.startswith(HERE) else path,
@@ -2104,8 +2154,12 @@ def file_box(app, path, info):
     from_cad = app.kind in FROM_CAD_KINDS and not is_planar(app.ad)    # no planar extraction yet
     if from_cad:
         ttk.Button(row, text="From CAD ...", command=app.on_from_cad).pack(side="left", padx=(0, 4))
+    reset = hasattr(app.ad, "reset")
+    if reset:
+        ttk.Button(row, text="Reset", command=app.on_reset).pack(side="left", padx=(0, 4))
     planar = app.kind == "rudder" and is_planar(app.ad)
     ttk.Label(row, text="a component file (.txt); Save set-up (below) writes the design as one"
+                        + ("; Reset: every variable back to the file's value" if reset else "")
                         + ("; From CAD ...: a STEP or IGES file, its parameters extracted and fitted (the form "
                            "with the least error), the set-up saved" if from_cad else "")
                         + ("; a set-up of the rudder modified below H (kind rudder_h) puts the slot on that "
@@ -2115,7 +2169,8 @@ def file_box(app, path, info):
                            and importlib.util.find_spec(PLANAR_RUDDER[0]) is not None else "")
                         + ("; a cylindrical hull's or a blended wing body's file (kind hull, bwb) puts the slot on "
                            "that body" if app.kind == "hull" else ""),
-              foreground=INK2, wraplength=470 if not from_cad else 380).pack(side="left", padx=6)
+              foreground=INK2, wraplength=(470 if not from_cad else 380) - (65 if reset else 0)).pack(side="left",
+                                                                                                        padx=6)
 
 
 def blade_panel(app):

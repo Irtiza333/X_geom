@@ -68,6 +68,18 @@ def vary_file(tmp, name, lines, table=None):
 ALL_N = [f"{n} N" for n in BM.VARY_NAMES]          # every vary line N: the original blade
 
 
+def setup_lines(path, name=None):
+    """A component file's lines above its table (name: put for the file's own name in them). A design written for
+    the first time may differ from the file read and written again in the last decimal of a table value, the
+    table being worked out from values not yet rounded to the var lines' 12 figures; from then on a file read and
+    written again is the same bytes."""
+    with open(path) as fh:
+        text = fh.read()
+    if name:
+        text = text.replace(os.path.splitext(os.path.basename(path))[0], name)
+    return [ln for ln in text.splitlines() if ln.startswith("#")]
+
+
 def refused(fn, *args):
     try:
         fn(*args)
@@ -331,6 +343,128 @@ def test_space(tmp):
     check("an older set-up (no globals, 1 segment): read, the globals held at the file's",
           [max(np.abs(d5.at(c, rr) - d1.at(c, rr)).max() for c in BM.CURVES), d5.radius - 0.7, d5.r0 - d1.r0,
            "radius" in s5.fixed, len(s5) - 12], [0, 0, 0, 1, 0], 1e-12)
+
+
+def key_error(fn, *args):
+    try:
+        fn(*args)
+        return 0
+    except KeyError:
+        return 1
+
+
+def test_points(tmp):
+    print("\ncontrol points added to the segments of a 2-segment curve (9 Dec 2026)")
+    T = BM.TwoSegmentCurve
+    two = T(1.2, 0.3, 0.5, 0.45, 1.5, 0.6, 0.8, 0.7)
+    more = T(1.2, 0.3, 0.5, 0.45, 1.5, 0.6, 0.8, 0.7, ((0.4, 1.1),), ((0.3, 1.6), (0.5, 0.9)))
+    p0, p = two.ctrl(0.2, 1.0), more.ctrl(0.2, 1.0)
+    own = [0, 2, 3, 4, 5, 6, 9]                              # the form's own P1 .. P7 among the 10 points
+    check("none added: order 3, the keys and P1 .. P7 of before. One added to the first segment and two to the "
+          "second: orders (4, 5), the keys in place from the root to the tip, 10 control points, the form's own "
+          "where they were with their weights, A1 between P1 and P2 = P3, B1 and B2 between P5 = P6 and P7, each "
+          "the fraction d of the way from the point before it, weight 1",
+          [two.order == 3, two.keys() == list(T.KEYS), len(p0), more.order == (4, 5),
+           more.keys() == ["v1", "da1", "va1", "d1", "w23", "u4", "v4", "d2", "w56", "db1", "vb1", "db2", "vb2", "v7"],
+           len(p), np.abs(p[own] - p0).max(), np.abs(more.weights()[own] - two.weights()).max(),
+           p[1, 0] - (0.2 + 0.4 * (p[2, 0] - 0.2)), p[7, 0] - (p[6, 0] + 0.3 * (1.0 - p[6, 0])),
+           p[8, 0] - (p[7, 0] + 0.5 * (1.0 - p[7, 0])), np.all(np.diff(p[:, 0]) >= 0.0), p[1, 1], p[7, 1], p[8, 1],
+           np.abs(more.weights()[[1, 7, 8]] - 1.0).max()],
+          [1, 1, 7, 1, 1, 10, 0, 0, 0, 0, 0, 1, 1.1, 1.6, 0.9, 0], 1e-12)
+    d = BM.BladeDesign(0.7, 0.14, 1.0, 1.0, {c: more for c in BM.CURVES})
+    r4, h = more.radii(0.2, 1.0)[1], 1e-7
+    back = T.from_keys({k: more.get(k) for k in more.keys()}, more.order)
+    check("with them: still zero slope at P4, from P1's value to P7's; the curve from its keys again; its values "
+          "scaled; each variable's control point, each point's variables and names; a key it does not have and "
+          "orders it cannot have refused",
+          [(d.at("pitch", r4) - d.at("pitch", r4 - h)) / h, (d.at("pitch", r4 + h) - d.at("pitch", r4)) / h,
+           d.at("pitch", 0.2) - 1.2, d.at("pitch", 1.0) - 0.7, back == more,
+           np.abs(more.scaled(2.0).v - 2.0 * more.v).max(),
+           [more.point(k) for k in more.keys()] == [0, 1, 1, 2, 2, 4, 4, 5, 5, 7, 7, 8, 8, 9],
+           more.moves()[1] == ("da1", "va1") and more.moves()[8] == ("db2", "vb2") and len(more.moves()) == 10,
+           [n for n in more.names() if n and len(n) == 2] == ["P1", "A1", "P4", "B1", "B2", "P7"],
+           [k for k, _ in more.rows()] == more.keys(), key_error(more.get, "da2"), key_error(more.get, "vc1"),
+           refused(BM.added_points, (2, 3)), refused(BM.added_points, (3, BM.SEG_POINTS[1])),
+           BM.added_points(5) == (0, 0), BM.two_segment_order(0, 0) == 3, BM.two_segment_order(2, 0) == (5, 3)],
+          [0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 1e-6)
+    rr = np.linspace(0.2, 1.0, 81)
+    again, res = BM.fit_two_segment(rr, d.at("pitch", rr), 0.2, 1.0, (1, 2))
+    d2 = BM.BladeDesign(0.7, 0.14, 1.0, 1.0, {c: again for c in BM.CURVES})
+    rf = np.linspace(0.2, 1.0, 2001)
+    check("fit_two_segment with the points added finds such a curve again",
+          [again.order == (4, 5), np.abs(res).max(), np.abs(d2.prop("pitch")(rf) - d.prop("pitch")(rf)).max()],
+          [1, 0, 0], 1e-6)
+    p = BM.read_params(msc_file(tmp))
+    plain, _ = BM.fit_design(p)
+    added, _ = BM.fit_design(p, orders={"pitch": (4, 3), "thickness": (5, 5), "camber": (5, 5), "skew": (3, 4)})
+    r0, r1 = BM.fit_report(p, plain), BM.fit_report(p, added)
+    for c in ("pitch", "thickness", "camber", "skew"):
+        print(f"       {c:9s} 2 segments: largest difference from the file {100 * r0[c][1]:.2f} % of its range; with "
+              f"{' and '.join(str(o + 1) for o in added.curves[c].order)} points: {100 * r1[c][1]:.2f} %")
+    check("the MSc file fitted with points added (fit_design's orders a pair): closer to the file than the form's "
+          "own points (pitch under 0.6 %, thickness and camber under 1 %, skew under 0.2 % of the range); the curves "
+          "not named the fits of before",
+          [added.curves["pitch"].order == (4, 3), r1["pitch"][1] < 0.006, r1["thickness"][1] < 0.01,
+           r1["camber"][1] < 0.01, r1["skew"][1] < 0.002, all(r1[c][1] < r0[c][1] for c in ("pitch", "thickness",
+                                                                                            "camber", "skew")),
+           added.curves["chord"] == plain.curves["chord"], added.curves["rake"] == plain.curves["rake"]], [1] * 8, 0)
+    space = BM.BladeSpace(p, added, free=("pitch", "camber"))
+    allv = space.values(added)
+    b = dict(zip(space.all_names, space.all_bounds))
+    x0 = space.to_vector(added)
+    dd = space.to_design(x0)
+    rr = np.linspace(added.r0, added.r1, 501)
+    check("the design space: 2 more slots for each point added (their fraction within the 1-segment fractions' "
+          "bounds, their value within the curve's), free with their curve; the design vector round trip; the fitted "
+          "design inside its default bounds",
+          [len(space.all_names) - (3 + 6 * 8), len(space) - (8 + 2 + 8 + 8), tuple(b["pitch.da1"]) == BM.D_BOUNDS,
+           tuple(b["camber.db2"]) == BM.D_BOUNDS, tuple(b["pitch.va1"]) == tuple(b["pitch.v4"]),
+           tuple(b["pitch.d1"]) == BM.SEG_D_BOUNDS, "pitch.va1" in space.names, "skew.vb1" in space.fixed,
+           max(np.abs(dd.at(c, rr) - added.at(c, rr)).max() for c in BM.CURVES),
+           all(b[n][0] <= allv[n] <= b[n][1] for n in space.all_names)],
+          [2 * (1 + 4 + 4 + 1), 0, 1, 1, 1, 1, 1, 1, 0, 1], 1e-14)
+    path = BM.write_component(os.path.join(tmp, "points.txt"), p, added, space)
+    text = open(path).read()
+    ld = BM.load_component(path)
+    again = BM.write_component(os.path.join(tmp, "points2.txt"), ld.params, ld.design, ld.space, name="points")
+    ld2 = BM.load_component(again)
+    third = BM.write_component(os.path.join(tmp, "points3.txt"), ld2.params, ld2.design, ld2.space, name="points")
+    lines = [ln.split() for ln in text.splitlines() if ln.startswith("# curve")]
+    check("the component file: the curve line gives the points of each segment where some are added ('bezier2 5 "
+          "4'), plain 'bezier2' for the form's own, and the title line says so; load_component reads it back (the "
+          "same variables, values, bounds, forms) and writes the same lines above the table again; that file read "
+          "and written once more: the same bytes",
+          [["pitch", "bezier2", "5", "4"] in [ln[2:] for ln in lines], ["chord", "bezier2"] in [ln[2:] for ln in lines],
+           ["skew", "bezier2", "4", "5"] in [ln[2:] for ln in lines], "<points of its first segment>" in text,
+           ld.space.names == space.names, np.abs(ld.space.to_vector(ld.design) - x0).max(),
+           np.abs(ld.space.bounds - space.bounds).max(), ld.space.forms == space.forms,
+           setup_lines(again) == setup_lines(path), open(third, "rb").read() == open(again, "rb").read()],
+          [1, 1, 1, 1, 1, 0, 0, 1, 1, 1], 1e-9)
+    plain_path = BM.write_component(os.path.join(tmp, "plain.txt"), p, plain, BM.BladeSpace(p, plain))
+    check("a file with no point added: the curve lines and the title line of before", [
+        "<points of its first segment>" in open(plain_path).read(),
+        sum(ln.startswith("# curve") and ln.split()[-1] == "bezier2" for ln in open(plain_path).read().splitlines())],
+        [0, 6], 0)
+
+    def edited(old, new, name="edited.txt"):
+        path2 = os.path.join(tmp, name)
+        with open(path2, "w", newline="\n") as fh:
+            fh.write(text.replace(old, new))
+        return path2
+    with open(os.path.join(tmp, "four.txt"), "w", newline="\n") as fh:        # the form's own points, written out
+        fh.write("\n".join(ln + " 4 4" if ln.startswith("# curve") and ln.split()[2] == "pitch" else ln
+                           for ln in open(plain_path).read().splitlines()) + "\n")
+    four = BM.load_component(os.path.join(tmp, "four.txt"))
+    check("'bezier2 4 4' reads as plain bezier2; refused: one number, a segment of 3 points, of more than "
+          f"{BM.SEG_POINTS[1]}, a text for a number, the points' var lines left under 'bezier2 4 4', a var line of "
+          "a point the curve does not have",
+          [four.design.curves["pitch"].order == 3,
+           refused(BM.load_component, edited("bezier2 5 4", "bezier2 5")),
+           refused(BM.load_component, edited("bezier2 5 4", "bezier2 5 3")),
+           refused(BM.load_component, edited("bezier2 5 4", f"bezier2 5 {BM.SEG_POINTS[1] + 1}")),
+           refused(BM.load_component, edited("bezier2 5 4", "bezier2 5 four")),
+           refused(BM.load_component, edited("bezier2 5 4", "bezier2 4 4")),
+           refused(BM.load_component, edited("# var    pitch.da1 ", "# var    pitch.da2 "))], [1] * 7, 0)
 
 
 def test_forms(tmp):
@@ -618,14 +752,11 @@ def test_hub_extends(tmp, p, d, dc):
         said = ""
     except ValueError as exc:
         said = str(exc)
-    def head(f):                                           # the lines above the table (its last decimal may
-        with open(f) as fh:                                # change once from a design not yet rounded to the
-            return [ln for ln in fh.read().splitlines() if ln.startswith("#")]     # var lines' 12 figures)
     check("a cylinder off-centre in the component file: hub_x_m alone (its upstream end) and the setting hub_extends; "
           "read back (the space's end fore), written again the same header and var lines; a centred one has "
           "neither; a table file carries hub_x_m too; an end that is none refused, naming the file",
           ["# hub_x_m       -0.25\n" in text, "# hub_extends   fore\n" in text, ld.design.hub_x,
-           ld.design.hub_top is None, ld.space.hub_extends == "fore", head(again) == head(path),
+           ld.design.hub_top is None, ld.space.hub_extends == "fore", setup_lines(again) == setup_lines(path),
            "hub_x_m" in open(centred).read() or "hub_extends" in open(centred).read(), BM.read_params(table).hub_x,
            "cyl_bad.txt: hub_extends is fore, aft or both, not 'sideways'" in said],
           [1, 1, -0.25, 1, 1, 1, 0, -0.25, 1], 1e-12)
@@ -879,6 +1010,80 @@ def test_adapter(tmp, table):
     ad.set_hub_shape("cylinder")
 
 
+def test_adapter_points(tmp, table):
+    print("\nthe tool's blade adapter: control points added to a 2-segment curve, and reset (9 Dec 2026)")
+    import xgeom_blade as XBL
+    path = msc_file(tmp, table)
+    ad = XBL.BladeAdapter(params=path)
+    start = dict(ad.values)
+    own = ad.segment_points("pitch")
+    msg = ad.set_segment_points("pitch", 5, 6)
+    rows = [r.name.split(".")[1] for r in ad.curve_rows("pitch")]
+    labels = [r.label for r in ad.curve_rows("pitch")]
+    info = [float(ad.row_info(f"pitch.{k}").split()[1]) for k in rows]
+    fitted = dict(ad.values)
+    check("set_segment_points: 5 and 6 control points on pitch's segments (the form's own: 4 and 4), fitted to the "
+          "file (the error said, under 0.5 % of its range); a row for each new variable, from the root to the tip, "
+          "where its point sits; free as the curve was; the points drawn free",
+          [own == (4, 4), ad.segment_points("pitch") == (5, 6), msg.startswith("fitted to the parameter file"),
+           BM.fit_report(ad.params, ad.design)["pitch"][1] < 0.005,
+           rows == ["v1", "da1", "va1", "d1", "w23", "u4", "v4", "d2", "w56", "db1", "vb1", "db2", "vb2", "v7"],
+           labels[1:3] == ["A1 d", "A1 value"] and labels[11:13] == ["B2 d", "B2 value"],
+           all(a <= b + 1e-9 for a, b in zip(info, info[1:])), ad.n_free("pitch") == (14, 14),
+           ad.n_free()[1] - len(start), len(ad.ctrl_free("pitch")), bool(ad.ctrl_free("pitch").all()),
+           "A1 between the root and P2 = P3" in ad.describe("pitch"), ad.segment_points("skew") == (4, 4)],
+          [1, 1, 1, 1, 1, 1, 1, 1, 6, 10, 1, 1, 1], 0)
+    print(f"       pitch: {msg}")
+    check("refused: 3 points on a segment, more than the most, a curve that is not of 2 segments; set_order on a "
+          "2-segment curve; the same points again change nothing",
+          [refused(ad.set_segment_points, "pitch", 3, 4), refused(ad.set_segment_points, "pitch", 4,
+                                                                   BM.SEG_POINTS[1] + 1),
+           refused(ad.set_order, "pitch", 5), ad.set_segment_points("pitch", 5, 6) == "unchanged",
+           ad.set_segments("rake", 1) is not None and refused(ad.set_segment_points, "rake", 5, 4)], [1] * 5, 0)
+    ad.set_segments("rake", 2)
+    ad.set("pitch.va1", ad.get("pitch.va1") + 0.05)
+    ad.set("pitch.db2", 0.7)
+    ad.set("chord.v4", ad.get("chord.v4") * 1.1)
+    ad.set_bounds("radius", 0.5, 0.9)
+    ad.set("radius", 0.75)
+    ad.set_bounds("chord.v1", ad.get("chord.v1") + 0.01, ad.bounds("chord.v1")[1])    # the file's value left out
+    ad.set_free("chord.d1", False)
+    moved = max(abs(ad.values[n] - fitted[n]) for n in fitted)
+    said = ad.reset()
+    check("reset: every variable back to the file's value (pitch, whose points were added since, as the file's "
+          "table fitted in the form it has now; the radius; the chord), the forms, the bounds and the free flags "
+          "kept; the variable its narrowed bounds now leave out named",
+          [moved > 0.04, max(abs(ad.values[n] - fitted[n]) for n in fitted), ad.segment_points("pitch") == (5, 6),
+           ad.get("radius") - start["radius"], ad.bounds("radius") == (0.5, 0.9), ad.is_free("chord.d1"),
+           "pitch fitted to it again" in said, "outside the bounds as they are now: chord.v1" in said,
+           ad.outside() == ["chord.v1"], sorted(ad.as_fitted) == sorted(BM.CURVES)],
+          [1, 0, 1, 0, 1, 0, 1, 1, 1, 1], 1e-12)
+    print(f"       {said}")
+    sp = ad.save_file(os.path.join(tmp, "points_gui.txt"))
+    ad2 = XBL.BladeAdapter(params=sp)
+    again = ad2.save_file(os.path.join(tmp, "points_gui_again.txt"))
+    third = XBL.BladeAdapter(params=again).save_file(os.path.join(tmp, "points_gui_third.txt"))
+    ad2.set("pitch.vb1", ad2.get("pitch.vb1") + 0.02)
+    ad2.set_segment_points("pitch", 4, 4)                 # changed since it was read: fitted to its present shape
+    ad2.set_hub_shape("cone")
+    ad2.set("hub_top", 0.05)
+    said2 = ad2.reset()
+    ld = BM.load_component(sp)
+    rr = np.linspace(ld.design.r0, ld.design.r1, 201)
+    check("Save set-up with the points, read back (the same forms and values; saved again: the same lines above "
+          "the table, and that file saved once more: the same bytes); there the points taken off again, a cone hub, "
+          "then reset: pitch the file's table fitted with the form's own points, the cone as its switch gives it, "
+          "the other curves the file's",
+          [ad2.segment_points("pitch") == (4, 4), max(abs(XBL.BladeAdapter(params=sp).values[n] - ad.values[n])
+                                                      for n in ad.values),
+           setup_lines(again, "points_gui") == setup_lines(sp),
+           open(third, "rb").read().replace(b"points_gui_third", b"points_gui_again") == open(again, "rb").read(),
+           "pitch fitted to it again" in said2, ad2.hub_shape == "cone", ad2.get("hub_top") - 0.5 * ad2.get("hub_base"),
+           np.abs(ad2.design.at("pitch", rr) - ld.design.at("pitch", rr)).max() / np.ptp(ld.design.at("pitch", rr))
+           < 0.02, max(np.abs(ad2.design.at(c, rr) - ld.design.at(c, rr)).max() for c in BM.CURVES if c != "pitch")],
+          [1, 0, 1, 1, 1, 1, 0, 1, 0], 1e-9)
+
+
 def test_adapter_vary(tmp, table):
     print("\nthe tool's blade adapter and the vary lines")
     import xgeom_blade as XBL
@@ -1083,6 +1288,46 @@ def test_gui(tmp, table):
               [got == {c: f[0] for c, f in forms.items()}, free == set(app.ad._free0()), bool(free),
                app.ad.file == os.path.abspath(comp), "set-up saved as extracted.txt" in app.status.cget("text"),
                app.status.cget("background") == XT.STATUS["ok"][0]], [1, 1, 1, 1, 1, 1], 0)
+        app.ad.load_params(msc_file(tmp, table))                # as Load ... does: every curve 2 segments
+        app._title()
+        app.curve.set("chord")
+        app.after_change(structure=True)
+        root.update()
+        boxes = [sb.get() for sb in app.seg_pts]
+        rows4 = len(app.rows)
+        app.seg_pts[0].set(5)
+        app.seg_pts[1].set(6)
+        app.on_segment_points()
+        app.update_views()
+        said = app.status.cget("text")
+        names = [r.name for r in app.rows if r.name.startswith("chord.")]
+        fitted = dict(app.ad.values)
+        app.set_value("chord.vb1", app.ad.get("chord.vb1") * 1.2, None)
+        app.set_value("radius", 0.72, None)
+        app.seg_pts[1].set(99)                                # refused: the boxes show the points in use
+        app.on_segment_points()
+        kept = [sb.get() for sb in app.seg_pts]
+        app.curve.set("skew")                                 # a curve of 1 segment has no such boxes
+        app.on_curve()
+        app.nseg.set(1)
+        app.on_segments()
+        one = [w for w in app.seg_pts if w.winfo_exists()]
+        app.on_reset()
+        app.update_views()
+        reset_said, reset_colour = app.status.cget("text"), app.status.cget("background")
+        root.update()
+        check("the window: a 2-segment curve's two boxes (4 and 4), 5 and 6 from them: the curve fitted again with "
+              "6 more rows (the status bar says so), a count out of range refused; Reset in the File box: every "
+              "variable back to the file's value, the forms kept (chord's points, skew's 1 segment), the status "
+              "bar says what was fitted again",
+              [boxes == ["4", "4"], len(names) - 8, names[-4:] == ["chord.vb1", "chord.db2", "chord.vb2", "chord.v7"],
+               rows4 == 3 + 8, said.startswith("chord: 5 and 6 control points on its segments, fitted to the "
+                                               "parameter file"), kept == ["5", "6"], len(one),
+               max(abs(app.ad.values[n] - fitted[n]) for n in fitted if not n.startswith("skew.")),
+               app.ad.segment_points("chord") == (5, 6), app.ad.segments("skew"),
+               reset_said.startswith("reset: every variable back to the value the file gives; chord, skew fitted "
+                                     "to it again"),
+               reset_colour == XT.STATUS["ok"][0]], [1, 6, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1], 1e-12)
     finally:
         root.destroy()
 
@@ -1340,11 +1585,13 @@ def main():
         test_msc_flags()
         test_curves(tmp)
         test_space(tmp)
+        test_points(tmp)
         test_forms(tmp)
         test_hub(tmp, table)
         test_root(tmp, table)
         if test_geometry(tmp, table):
             test_adapter(tmp, table)
+            test_adapter_points(tmp, table)
             test_adapter_vary(tmp, table)
             test_control_original(tmp, table)
             if "--gui" in sys.argv:

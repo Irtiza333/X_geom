@@ -125,6 +125,30 @@ def test_text(tmp):
            XF.read_component(fin1).format,
            any(t.startswith("# format") for t in XF.component_text(XF.read_component(fin1)).split("\n"))],
           [1, 1, 1, 0], 0)
+    # a bezier2 curve with control points added to its segments (9 Dec 2026): the points of each on its line
+    def curve_line(text):
+        return text_file(tmp, "curve_line.txt", head[:6] + [f"# curve  pitch  {text}"] + head[6:] + rows)
+    forms = [XF.read_component(curve_line(t)).curves["pitch"] for t in ("bezier2", "bezier2 4 4", "bezier2 5 4",
+                                                                        "bezier2 4 7")]
+    c2 = XF.read_component(curve_line("bezier2 5 4"))
+    c2.curves["chord"] = ("bezier2", None)
+    text2 = XF.component_text(c2)
+    c0 = XF.read_component(curve_line("bezier2"))
+    wing = ["# XGeom component", "# kind  bwb", "# span_mm  100", "# section  naca0012", "# curve  chord  bezier2 5 4",
+            "# eta pitch_deg chord_mm t/c f/c sweep_mm rake_mm", "0 0 50 0.12 0 0 0", "1 0 40 0.12 0 10 0"]
+    check("a bezier2 curve line: alone, or with the control points of its two segments (4 and 4 the form's own, "
+          "read as alone; more with points added, kept as a pair); written back with them, the title line then "
+          "saying what the numbers are, and without them the title of before; refused: one number, a segment of "
+          "3, a text, three numbers, and on a blended wing body's file",
+          [forms == [("bezier2", None), ("bezier2", None), ("bezier2", (5, 4)), ("bezier2", (4, 7))],
+           any(t.split() == ["#", "curve", "pitch", "bezier2", "5", "4"] for t in text2.split("\n")),
+           any(t.split() == ["#", "curve", "chord", "bezier2"] for t in text2.split("\n")),
+           "<points of its first segment> <of its second>" in text2,
+           "# ---- curve <name> <form>: table | bezier1 <points> | bezier2\n" in XF.component_text(c0),
+           refused(XF.read_component, curve_line("bezier2 5")), refused(XF.read_component, curve_line("bezier2 3 4")),
+           refused(XF.read_component, curve_line("bezier2 five 4")),
+           refused(XF.read_component, curve_line("bezier2 5 4 4")),
+           refused(XF.read_component, text_file(tmp, "bwb_bezier2.txt", wing))], [1] * 10, 0)
     old = {kind: text_file(tmp, f"old_{kind}.dat", [f"# XGeom {word} parameters", "# span_mm  200",
                                                     "# r/R  P/D  c/D  t/c  f/c  skew_deg  rake/D", "0 1 2 3 4 5 6"])
            for word, kind in (("propeller blade", "blade"), ("wing", "wing"), ("fin", "fin"), ("hull", "hull"))}

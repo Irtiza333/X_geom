@@ -43,8 +43,10 @@ Component file ('#' lines are the header, the rest is one table, which np.loadtx
     note    free text, kept and written back
     curve   a distribution's form: table (the column as it is, the cubic spline through the rows; no
             variables), bezier1 <points> (one Bezier from the root to the tip), bezier2 (two rational cubic
-            segments, x_blade's form), smooth2 (a blended wing body's: two cubic segments joined smoothly, flat
-            at the centre line; wing_modify.SmoothTwoSegmentCurve), cst <order> (a hull curve). A curve of
+            segments, x_blade's form; 'bezier2 <points of its first segment> <of its second>' with control
+            points added to either, 4 and 4 being the form's own: blade_modify.TwoSegmentCurve), smooth2 (a
+            blended wing body's: two cubic segments joined smoothly, flat at the centre line;
+            wing_modify.SmoothTwoSegmentCurve), cst <order> (a hull curve). A curve of
             the rudder modified below H (kind rudder_h) is 'bezier1 <points>' followed by how it joins the
             original at H, G1 (on its tangent) or G0 (its value only), or by its two bounding laws, '<low law>
             <high law>' (one word each: the curve lies between them, its variables the fractions of the way)
@@ -174,6 +176,10 @@ VAR_TITLE = ("# ---- var <name> <value> <low> <high> <Y free | N held> [<relatio
 VAR_EXAMPLE = {**{k: dict(a="chord.v2", b="chord.v3", c="chord.v0") for k in KINDS},      # the var line's title,
                MODIFIED: dict(a="LE.dx1", b="LE.dx2", c="LE.dx3"),                       # the same in every
                "hull": dict(a="nose_r.b1", b="nose_r.b2", c="nose_r.b0")}                # component file
+ADDED_TITLE = ("# ---- curve <name> <form>: table | bezier1 <points> | bezier2 [<points of its first segment> <of its "
+               "second>]",                                 # a file with a bezier2 curve that has control points added
+               "# ----     bezier2 5 4: one control point added to the first segment (4 and 4, the form's own: plain "
+               "bezier2)")
 CURVE_TITLE = {"hull": ("# ---- curve <name> <form>: cst <order>",),
                "bwb": ("# ---- curve <name> <form>: table | bezier1 <points> | smooth2",),
                MODIFIED: ("# ---- curve <name> bezier1 <points> <G1: on the original's tangent at H | G0: its value "
@@ -201,8 +207,9 @@ class Var:
 
 @dataclass
 class Component:
-    """A component file's content. curves: name -> (form, n), n the points of a bezier1 curve or the order of a
-    cst one (else None); vars: name -> Var in file order; vary: name -> (on, low, high) of vary lines; of a
+    """A component file's content. curves: name -> (form, n), n the points of a bezier1 curve, the order of a
+    cst one, or for a bezier2 curve with control points added the points of its two segments, a pair (else
+    None); vars: name -> Var in file order; vary: name -> (on, low, high) of vary lines; of a
     rudder modified below H (kind rudder_h): joins, name -> 'G1' or 'G0', and laws, name -> (low law, high
     law), of the curves that have them."""
     kind: str
@@ -591,7 +598,7 @@ def _read_modified_curve(comp, parts, where):
 def _read_curve(comp, parts, where):
     if comp.kind == MODIFIED:
         return _read_modified_curve(comp, parts, where)
-    if len(parts) not in (2, 3):
+    if len(parts) not in (2, 3, 4):
         raise ValueError(f"{where}: '# curve <name> <form> [<points or order>]'")
     name, form = parts[0], parts[1]
     if form not in FORMS[comp.kind]:
@@ -608,6 +615,17 @@ def _read_curve(comp, parts, where):
             raise ValueError(f"{where}: {parts[2]} is not a whole number") from None
         if n < 2:
             raise ValueError(f"{where}: at least 2")
+    elif form == "bezier2" and len(parts) > 2:        # control points added to its segments: the points of each
+        if len(parts) != 4:
+            raise ValueError(f"{where}: bezier2 alone, or with the control points of its two segments ('bezier2 5 "
+                             f"4': one point added to the first; 4 and 4 are the form's own)")
+        try:
+            n = (int(parts[2]), int(parts[3]))
+        except ValueError:
+            raise ValueError(f"{where}: {parts[2]} {parts[3]} are not whole numbers") from None
+        if min(n) < 4:
+            raise ValueError(f"{where}: a segment of a bezier2 curve has at least its own 4 control points")
+        n = None if n == (4, 4) else n
     elif len(parts) == 3:
         raise ValueError(f"{where}: {form} takes no number")
     comp.curves[name] = (form, n)
@@ -699,7 +717,10 @@ def component_text(comp):
         out += [_key(k, v) for k, v in comp.settings.items()]
     if comp.curves or comp.vars:
         out += ["# ---- curves and variables"]
-        out += CURVE_TITLE.get(comp.kind, ("# ---- curve <name> <form>: table | bezier1 <points> | bezier2",))
+        if any(isinstance(k, tuple) for _, k in comp.curves.values()):        # a bezier2 curve with points added
+            out += ADDED_TITLE
+        else:
+            out += CURVE_TITLE.get(comp.kind, ("# ---- curve <name> <form>: table | bezier1 <points> | bezier2",))
         out += [t.format(**VAR_EXAMPLE[comp.kind]) for t in VAR_TITLE]
         groups = {c: [] for c in comp.curves}
         loose = []
@@ -715,7 +736,8 @@ def component_text(comp):
         out += [var_line(n) for n in loose]
         for c, (form, k) in comp.curves.items():
             tail = " " + " ".join(comp.laws[c]) if c in comp.laws else f" {comp.joins[c]}" if c in comp.joins else ""
-            out.append(f"# curve  {c:<{w}s}  {form}" + (f" {k}" if k is not None else "") + tail)
+            points = "" if k is None else " " + (" ".join(str(q) for q in k) if isinstance(k, tuple) else str(k))
+            out.append(f"# curve  {c:<{w}s}  {form}{points}{tail}")
             out += [var_line(n) for n in groups[c]]
     if comp.vary:
         out.append("# ---- vary (Y: changes, its values within low .. high when given; N: kept as the table has it)")

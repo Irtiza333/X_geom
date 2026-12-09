@@ -1064,6 +1064,28 @@ class AdapterRelations:
             self.meta[n]["lo"], self.meta[n]["hi"] = self.bounds(n)
         return moved
 
+    def outside(self):
+        """The variables whose value lies outside their bounds as the design stands (a reset to the file's
+        values after its bounds were narrowed; a file whose range leaves its own design out)."""
+        out = []
+        for n in self.meta:
+            lo, hi = self.bounds(n)
+            if not lo - _tol(lo, hi) <= self.values[n] <= hi + _tol(lo, hi):
+                out.append(n)
+        return out
+
+    def reset_text(self, refitted=(), source="the value the file gives"):
+        """What an adapter's reset did, for the status bar: every variable back to source; the curves whose form
+        was changed since, fitted again in the form they have now (refitted); the variables then outside their
+        bounds."""
+        out = self.outside()
+        return (f"every variable back to {source}"
+                + (f"; {', '.join(refitted)} fitted to it again in the form " + ("it has" if len(refitted) == 1 else
+                                                                                 "they have") + " now"
+                   if refitted else "")
+                + (f"; outside the bounds as they are now: {', '.join(out[:6])}" + (" ..." if len(out) > 6 else "")
+                   if out else ""))
+
     def free_text(self):
         """'12 of 59 variables free', and how many depend on others when any does (the adapters' summary)."""
         n, m = self.n_free()

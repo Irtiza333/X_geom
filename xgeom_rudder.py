@@ -61,6 +61,8 @@ An adapter gives the tool:
     views(fig) / skeleton_view(fig)           the drawings
     build_label, build_task(case)             the build button: the case files and the CAD
     save_file(path) / load_params(path)       the set-up, a component file; file: the one in use
+    reset()                                   every variable back to the value the file gives (9 Dec 2026); the
+                                              curves' forms, the bounds, free flags and relations stay
 The propeller blade (xgeom_blade.py) has the same methods; the tool's panel
 function for each geometry (xgeom_tool.PANELS) adds what is particular to it.
 """
@@ -148,6 +150,7 @@ class RudderAdapter(REL.AdapterRelations):
         self.join = {c: MC.JOIN for c in self.orig.names}
         self.design = RM.baseline_design(self.orig, H, self.orders, self.join)
         self._rebuild()
+        self.mark_loaded()
         if params:
             self.load_params(params)
 
@@ -590,6 +593,7 @@ class RudderAdapter(REL.AdapterRelations):
             self.settings["h_min"], self.settings["h_max"] = self.meta["H"]["lo"], self.meta["H"]["hi"]
             self._rebuild()
             self.file, self.notes = os.path.abspath(path), list(comp.notes)
+            self.mark_loaded()
         except Exception as exc:                             # as it was: nothing of the file is kept
             self.__dict__.clear()
             self.__dict__.update(keep)
@@ -598,6 +602,51 @@ class RudderAdapter(REL.AdapterRelations):
             self.meta = meta
             raise ValueError(f"{name} could not be taken as a rudder set-up ({type(exc).__name__}: {exc}); "
                              f"the design is as it was") from exc
+
+    def mark_loaded(self):
+        """The design as it stands is what reset goes back to: the rudder as it starts, or as a set-up gives
+        it (load_params)."""
+        self._loaded = (self.design.copy(), self.orig)
+
+    def reset(self):
+        """Every variable back to the value the set-up gives (the design as it was loaded; without a set-up,
+        the rudder as it started: the original), whatever was moved since. What was changed about the curves
+        since stays, and the loaded design is carried over to it as each of those changes carries a design:
+        the full height (H in proportion), the sections' degree (change_degree), a curve's bounding laws
+        (with_laws), its number of control points (refit_curve) and its join at H. Bounds, free flags and
+        relations stay as they are (the dependent variables follow), so a value may then lie outside bounds
+        narrowed since. Returns what was done, for the status bar."""
+        te = self.settings["te_radius_mm"]
+        d, orig = self._loaded[0].copy(), self._loaded[1]
+        changed = []
+        r = self.orig.scale / orig.scale
+        if abs(r - 1.0) > 1e-12:                             # stretched in height since
+            orig = orig.scaled(r)
+            d.H *= r
+            d = RM.pin(d, orig, te)
+        if orig.degree != self.degree:                       # section control points added or removed since
+            for c in list(d.laws):                           # laws name the curves of a degree: off first
+                d = RM.with_laws(d, orig, c, None, None, te)
+            d = RM.change_degree(d, orig, self.degree)[0]
+            changed += [c for c in self.orig.names if c != "LE"]
+        orig = self.orig                                     # the same original now; the adapter's own from here
+        for c in orig.names:
+            if d.laws.get(c) != self.laws.get(c):
+                d = RM.with_laws(d, orig, c, *self.laws.get(c, (None, None)), te, order=self.orders[c])
+                changed.append(c)
+        for c in orig.names:
+            if c in self.space.defined:                      # its laws are the curve: no control points
+                continue
+            if d.curves[c].order != self.orders[c]:
+                d = RM.refit_curve(d, orig, c, self.orders[c], te_radius_mm=te)
+                changed.append(c)
+            if c not in self.laws and d.curves[c].join != self.join[c]:
+                d.curves[c].join = self.join[c]
+                changed.append(c)
+        self.design = RM.pin(d, orig, te)
+        self._rebuild()
+        return self.reset_text([c for c in orig.names if c in changed],
+                               "the value the file gives" if self.file else "the value it started with")
 
     def xcad_task(self, case, plot=None, cad=True, half=None):
         """A function that writes the case as the design is now (rudder_modify.

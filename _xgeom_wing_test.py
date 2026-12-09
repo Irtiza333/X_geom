@@ -327,6 +327,87 @@ def test_adapter(tmp):
           [1, 1, 1], 0)
 
 
+def test_points(tmp):
+    print("\ncontrol points added to a 2-segment curve, and reset (9 Dec 2026)")
+    import xgeom_wing as XW
+    q = WM.read_params(WING)
+    q.values["chord"] = 120.0 * np.sqrt(1.0 - 0.75 * q.eta ** 2)
+    q.values["sweep"] = 40.0 * q.eta ** 1.5
+    table = WM.write_params(os.path.join(tmp, "pts_table.txt"), q)
+    q = WM.read_params(table)
+    d2, _ = WM.fit_design(q, segments={"chord": 2, "sweep": 2})
+    d3, _ = WM.fit_design(q, segments={"chord": 2, "sweep": 2}, orders={"chord": (3, 5), "sweep": (4, 4)})
+    r2, r3 = WM.fit_report(q, d2), WM.fit_report(q, d3)
+    sp = WM.WingSpace(q, d3, free=("chord", "sweep"))
+    print(f"       chord {r2['chord'][0]:.3g} mm with the form's own points, {r3['chord'][0]:.3g} mm with two added "
+          f"to its second segment; sweep {r2['sweep'][0]:.3g} and {r3['sweep'][0]:.3g} mm with one added to each")
+    check("an elliptical chord and a 1.5-power sweep as 2 segments with points added (fit_design's orders a pair): "
+          "closer to the file than the form's own points; the sweep's root still pinned at 0, no slot for it; 2 "
+          "slots for each point added",
+          [r3["chord"][0] < r2["chord"][0], r3["sweep"][0] < r2["sweep"][0], d3.curves["chord"].order == (3, 5),
+           d3.curves["sweep"].v1, d3.at("sweep", 0.0), "sweep.v1" in sp.all_names, "sweep.va1" in sp.names,
+           len(sp) - (8 + 4 + 7 + 4)], [1, 1, 1, 0, 0, 0, 1, 0], 1e-12)
+    path = WM.write_component(os.path.join(tmp, "pts.txt"), q, d3, sp)
+    ld = WM.load_component(path)
+    again = WM.write_component(os.path.join(tmp, "pts2.txt"), ld.params, ld.design, ld.space, name="pts")
+    ld2 = WM.load_component(again)
+    third = WM.write_component(os.path.join(tmp, "pts3.txt"), ld2.params, ld2.design, ld2.space, name="pts")
+
+    def above(p):                                    # the lines above the table: its last decimal may change once,
+        with open(p) as fh:                          # from a design not yet rounded to the var lines' 12 figures
+            return [ln for ln in fh.read().splitlines() if ln.startswith("#")]
+    lines = [ln.split()[2:] for ln in open(path).read().splitlines() if ln.startswith("# curve")]
+    e = np.linspace(0.0, 1.0, 101)
+    z = WM.zero_curve(2, (4, 5))
+    check("the component file: 'bezier2 4 6' and 'bezier2 5 5' on the curve lines, read back (the same design and "
+          "variables) and written with the same lines above the table, that file read and written once more to "
+          "the same bytes; a curve that is 0 with points added",
+          [["chord", "bezier2", "4", "6"] in lines, ["sweep", "bezier2", "5", "5"] in lines,
+           ld.space.names == sp.names, max(np.abs(ld.design.at(c, e) - d3.at(c, e)).max() for c in d3.names),
+           above(again) == above(path), open(third, "rb").read() == open(again, "rb").read(), z.order == (4, 5),
+           np.abs(z.v).max(), np.all(np.diff(z.ctrl(0.0, 1.0)[:, 0]) >= 0.0)], [1, 1, 1, 0, 1, 1, 1, 0, 1], 1e-8)
+    ad = XW.WingAdapter(table)
+    start = dict(ad.values)
+    ad.set_segments("sweep", 2)
+    msg = ad.set_segment_points("sweep", 4, 6)
+    rows = ad.curve_rows("sweep")
+    fitted = dict(ad.values)
+    check("the adapter: the sweep as 2 segments with 6 control points on its second, fitted to the file; its "
+          "root still a pinned row, the added points' rows before P7's, each where its point sits; refused: 3 "
+          "points, a 1-segment curve",
+          [ad.segment_points("sweep") == (4, 6), "parameter file" in msg, rows[0].kind == "pinned",
+           [r.name.split(".")[1] for r in rows[-5:]] == ["db1", "vb1", "db2", "vb2", "v7"],
+           [r.label for r in rows[-5:-1]] == ["B1 d", "B1 value", "B2 d", "B2 value"],
+           ad.row_info("sweep.vb2").startswith("y "), len(ad.ctrl_free("sweep")), ad.ctrl_free("sweep")[0],
+           refused(ad.set_segment_points, "sweep", 3, 4), refused(ad.set_segment_points, "chord", 5, 4),
+           refused(ad.set_order, "sweep", 4)], [1, 1, 1, 1, 1, 1, 9, 0, 1, 1, 1], 0)
+    ad.set("span", 250.0)
+    ad.set("chord.v0", ad.get("chord.v0") * 1.1)
+    ad.set("sweep.vb1", ad.get("sweep.vb1") + 3.0)
+    ad.set_bounds("pitch.v0", -1.0, 1.0)
+    ad.set_free("chord.v3", False)
+    ad.set_changes(5)
+    x = np.linspace(0.0, 1.0, 201)
+    said = ad.reset()
+    file_sections = WM.section_shape(WM.load_component(table).design.values(e), ad.params, x, 3)
+    now_sections = WM.section_shape(ad.design.values(e), ad.params, x, 5)
+    check("reset: every variable back to the file's value (the span, the chord; the sweep, whose form was changed "
+          "since, as the file's table fitted in the form it has now), with the 5 change points of now the "
+          "sections the file's; the forms, the bounds and the free flags kept",
+          [max(abs(ad.values[n] - fitted[n]) for n in fitted if n.split(".")[0] in WM.CURVES + ("span",)),
+           ad.get("span") - start["span"], ad.segment_points("sweep") == (4, 6), ad.design.changes,
+           max(float(np.abs(a - b).max()) for a, b in zip(now_sections, file_sections)),
+           ad.bounds("pitch.v0") == (-1.0, 1.0), ad.is_free("chord.v3"), "sweep fitted to it again" in said],
+          [0, 0, 1, 5, 0, 1, 0, 1], 1e-9)
+    print(f"       {said}")
+    bw = XW.BwbAdapter()
+    b0 = dict(bw.values)
+    bw.set("chord.v0", bw.get("chord.v0") * 1.05)
+    check("a blended wing body: no 2-segment curve to add points to (refused); its reset",
+          [refused(bw.set_segment_points, "chord", 5, 4), bw.reset().startswith("every variable back"),
+           max(abs(bw.values[n] - b0[n]) for n in b0)], [1, 1, 0], 1e-12)
+
+
 class FakeAdapter:
     """What wing_part needs of an adapter."""
     def __init__(self, path):
@@ -997,6 +1078,7 @@ def main():
             test_curves()
             test_case(tmp)
             test_adapter(tmp)
+            test_points(tmp)
             test_planar_rudder(tmp)
             test_cap(tmp)
             test_tilt(tmp)

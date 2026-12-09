@@ -1536,6 +1536,70 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   tip swept round 70 deg, which planes cannot cut; a row moved 5 mm off found; a tolerance out of reach
   refused), blade 90 with --cad (the outcome's surface keys; the swept tip's CAD along lines, valid, 8
   faces), workflow 27, hub_center, files 60, tool 84, the contract test (273, the two notes of before).
+- Reset in every component's panel, and control points added to either segment of a 2-segment curve (9 Dec
+  2026; the user: "for every component add a reset button that will take the slider values back to their
+  original (table values)" and "For the 2 segment beziers, we need the capability to add control points too,
+  to either segment separately". Asked, he chose: an added point is a free point beside the form's own; the
+  2-segment form of the blade, wing, fin and planar rudder, not the blended wing body's smooth form; Reset
+  takes the values back and keeps the curves' forms).
+  - Reset: a button in every component's File box, beside Load ... (`xgeom_tool.file_box`, `App.on_reset`),
+    and `reset()` on every adapter: blade, wing, fin, planar rudder, blended wing body, hull, the rudder
+    modified below H. Every variable goes back to the value the file gives: the design as it was loaded, which
+    the adapters keep (the rudder modified below H without a set-up: the original, as it starts). The curves
+    keep the forms they have now. One whose form was changed since the file was read (segments, control
+    points, a hull curve's order) is fitted to the file's table again in the form it has now, as a change of
+    form fits it; a wing's changes are carried over when their number is no longer the file's; a hub of
+    another shape, or elliptical sections switched since, start again as their switch gives them. The rudder
+    modified below H carries the loaded design over to what was changed since (the full height, H in
+    proportion; the sections' degree; a curve's laws, its control points, its join at H): with a curve's order
+    raised, a join freed, a section point added or laws that start on the original it is the loaded shape to
+    round-off. The bounds, the free flags and the relations stay (the dependent variables follow); a value
+    the bounds of now leave out is not moved but named in the status bar (`AdapterRelations.outside`,
+    `reset_text`). The file on disk is not read again, and Save set-up in between does not move what Reset
+    goes back to.
+  - Added control points (`blade_modify.TwoSegmentCurve`): two more fields, a and b, the points added to the
+    first and to the second segment, each a pair (d, v). A1, A2, .. lie between the root P1 and P2 = P3; B1,
+    B2, .. between P5 = P6 and the tip P7; each the fraction d of the way from the point before it to the end
+    of its stretch (any d in 0 .. 1 keeps them in order), with its own value and weight 1. The segments are
+    then rational Beziers of orders 3 + m and 3 + n, P1 A1 .. Am P2 P3 P4 and P4 P5 P6 B1 .. Bn P7: the form's
+    own points keep their places, their weights and the zero slope at P4. Variables `da1`, `va1`, .. after
+    `v1` and `db1`, `vb1`, .. before `v7`; the fractions within 0.01 .. 0.99 (the 1-segment fractions'
+    bounds), the values within the curve's. The curve's order is 3 as before with none added, else the pair
+    of its segments' orders (`added_points`, `two_segment_order`, `form_order`, `form_points`). 4 to 10
+    control points a segment (`SEG_POINTS`).
+  - The fit (`fit_two_segment(added=)`): the fits of before first; then, from the two best of them that
+    differ, the same search with the added points' fractions (placed evenly to start) and their values with
+    the others', within a budget of steps (0.2 to 2 s a curve). The MSc blade's table, largest difference
+    over the range: pitch 1.46 % with the form's own points, 0.38 % with one added to the first segment;
+    thickness 2.9 % and camber 7.6 %, 0.37 % and 0.16 % with two added to each; skew 0.50 %, 0.05 % with one
+    added to the second.
+  - The file: `# curve pitch bezier2 5 4`, the control points of the two segments. Plain `bezier2` is 4 and 4
+    and is what a curve with none added writes, so files without added points are the same bytes as before
+    (`bezier2 4 4` reads as plain). A file with such a curve says what the numbers are in the title lines of
+    its curves block. `xgeom_files.Component.curves[name]` is then `("bezier2", (5, 4))`.
+  - The tool: a 2-segment curve's Curve box has two boxes, control points P1 to P4 and P4 to P7 (4 to 10). A
+    new number fits the curve again, to the file's table while none of its variables has changed, else to
+    its present shape, and its variables start afresh (default bounds, free as the curve was), as with any
+    change of form. The rows and the curve view show the added points (A1 .., B1 ..). Adapters:
+    `segment_points(curve)`, `set_segment_points(curve, first, second)`, `segment_points_range`;
+    `blade_control.ORDERS` takes a pair for a 2-segment curve.
+  A curve without added points is the curve of before bit for bit (its fit, its values, its file): the six
+  samples and a set-up with 2-segment curves save to the same bytes before and after. A set-up of the MSc
+  blade with points added on pitch and chord (20 free variables) went through Initial_sampling.py and
+  xgeom_headless.py: 3 samples drawn and built, each CAD 8 faces (the cylinder hub's sector), its surfaces
+  within 0.7 to 1.3 mm of the blade.
+  For the web app: additive (docs/keeping-interfaces-stable.md). New adapter methods `reset()` (every
+  adapter), `segment_points`, `set_segment_points`; a file with a `bezier2 <n1> <n2>` line needs this version
+  to read (an older one: "bezier2 takes no number"); `design.ctrl(curve)` has more rows for a curve with added
+  points; `xgeom_blade.TWO_SEGMENT_ROWS` and `TWO_SEGMENT_POINT` (and xgeom_wing's) are gone, the curve gives
+  its own rows (`TwoSegmentCurve.rows`, `names`, `point`, `moves`). No key, kind or preview() entry changed;
+  the samples are unchanged.
+  Tests: blade 102 with the window (the curve with points added, its fit, its space and its file, what the
+  reader refuses; the adapter's points and reset; the two boxes and Reset in the window) and 102 with --cad,
+  wing 85 with the window, files 61, hull 71, tool 88 with the window (the rudder's reset through each change
+  of form, a set-up loaded, Reset in the File box), relations 137, workflow 27, rudder_modify 150, hull_modify
+  17; the contract test passes (273, the two notes of before). In the Rudder folder: tool 87, relations 48,
+  rudder_modify 150.
 
 ## Next steps
 

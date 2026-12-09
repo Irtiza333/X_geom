@@ -3,8 +3,8 @@ _xgeom_tool_test.py
 
 Self-check for the design tool: the CAD loft (xcad_loft.py: one loft, and
 two joined at a section, loft_split) and Save CAD's files, the rudder adapter
-(xgeom_rudder.py: its tangent switches, and the two lofts of a design not
-tangent at H), temp_rudder_cad.py (sections of any number of points on the
+(xgeom_rudder.py: its tangent switches, the two lofts of a design not
+tangent at H, and its reset to the file's values), temp_rudder_cad.py (sections of any number of points on the
 original's layout, its two lofts) and, with --gui, the window itself
 (xgeom_tool.py, Save CAD included).
 
@@ -683,6 +683,144 @@ def test_span():
         os.chdir(cwd)
 
 
+def test_reset():
+    print("\nreset: every variable back to the value the file gives (xgeom_rudder.reset, 9 Dec 2026)")
+    need = ["outputs/corner_points.dat", "outputs/thickness_params_H80_info.dat",
+            "outputs/sections_xcad_with_cap_y0_y200_m.dat", "outputs/sections_stack_y0_y200_raw_mm.dat"]
+    if any(not os.path.exists(os.path.join(HERE, p)) for p in need):
+        print("       skipped, the extraction's outputs are not here")
+        return
+    cwd = os.getcwd()
+    os.chdir(HERE)
+    try:
+        import bezier_section as BS
+        import rudder_modify as RM
+        import xgeom_rudder as XR
+        ad = XR.RudderAdapter()
+        te = ad.settings["te_radius_mm"]
+
+        def shape(a, n=41):
+            return RM.curve_values(a.design, np.linspace(0.0, a.design.H, n), a.orig, te)
+
+        def off(a, ref):
+            now = shape(a)
+            return max(float(np.abs(now[c] - ref[c]).max()) for c in ref)
+        start, s0, h0 = dict(ad.values), shape(ad), ad.design.H
+        ad.set("H", 60.0)
+        ad.set("LE.dx3", -20.0)
+        ad.set("P2z.v2", ad.get("P2z.v2") * 1.2)
+        ad.set_bounds("LE.dx3", -50.0, -10.0)
+        ad.set_free("LE.d1", False)
+        said = ad.reset()
+        check("values moved, bounds narrowed, a free flag off, then reset: every variable back where the rudder "
+              "started (the original), the bounds and the flag kept, the variable now outside its bounds named",
+              [max(abs(ad.values[n] - start[n]) for n in start), ad.bounds("LE.dx3") == (-50.0, -10.0),
+               ad.is_free("LE.d1"), said.startswith("every variable back to the value it started with"),
+               "outside the bounds as they are now: LE.dx3" in said, ad.outside() == ["LE.dx3"]],
+              [0, 1, 0, 1, 1, 1], 1e-12)
+        ad.set_order("LE", 5)                                # the forms changed since stay; the shape is the start's
+        ad.set_tangent("P2z", False)
+        ad.set("LE.dx2", -15.0)
+        ad.set("P2z.v1", ad.get("P2z.v1") + 0.01)
+        said = ad.reset()
+        forms = [ad.order("LE"), ad.design.curves["P2z"].join == "G0", "P2z.v1" in ad.meta, off(ad, s0)]
+        ad.set_degree(5)                                     # a section control point more
+        ad.set("P3z.v2", ad.get("P3z.v2") * 1.3)
+        ad.reset()
+        now = RM.curve_values(ad.design, np.linspace(0.0, ad.design.H, 41), ad.orig, te)
+        raised = BS.change_degree(BS.polygon_from_values(s0, 4), 5)
+        deg = [ad.degree, float(np.abs(BS.polygon_from_values(now, 5) - raised).max())]
+        ad.set_degree(4)
+        ad.set_span(1.2 * ad.span)                           # stretched in height: H in proportion
+        ad.set("LE.dx3", -40.0)
+        ad.reset()
+        tall = [ad.design.H / h0, ad.get("LE.dx3")]
+        ad.set_span(ad.span / 1.2)
+        ad.set_laws("P2z", "orig.P2z*orig.chord/chord", "2*orig.P2z*orig.chord/chord")
+        ad.set("P2z.f2", 0.5)
+        ad.reset()
+        check("with the forms changed since (the LE's control points, a curve not tangent at H, a section control "
+              "point more, the full height, a curve between laws) reset keeps each of them and gives the starting "
+              "shape in it: the same curves along the height; the sections' polygons those of the start raised a "
+              "degree; H 1.2 times as high; the fractions between the laws 0 (on the original)",
+              forms + deg + tall + [ad.laws_of("P2z") is not None, max(abs(ad.get(n)) for n in ad.meta
+                                                                       if n.startswith("P2z.f")), off(ad, s0)],
+              [5, 1, 1, 0, 5, 0, 1.2, 0, 1, 0, 0], 1e-9)
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = XR.RudderAdapter()
+            mod.set("H", 70.0)
+            mod.set("LE.dx3", -12.0)
+            setup = mod.save_file(os.path.join(tmp, "moved.txt"))
+            got = XR.RudderAdapter(params=setup)
+            file_vals = dict(got.values)
+            got.set("LE.dx3", -30.0)
+            got.set("H", 50.0)
+            said = got.reset()
+            got.set("LE.dx2", -5.0)
+            again = got.save_file(os.path.join(tmp, "saved_since.txt"))      # saving does not move the reset
+            got.set("LE.dx2", -9.0)
+            got.reset()
+            check("a set-up loaded: reset goes back to its values (not the original's), also after the design was "
+                  "saved under another name in between",
+                  [max(abs(got.values[n] - file_vals[n]) for n in file_vals), got.get("LE.dx3"), got.get("H"),
+                   said.startswith("every variable back to the value the file gives"), os.path.exists(again)],
+                  [0, -12.0, 70.0, 1, 1], 1e-9)
+    finally:
+        os.chdir(cwd)
+
+
+def find_button(widget, text):
+    """The first button under a widget with this text (None when there is none)."""
+    for w in widget.winfo_children():
+        if w.winfo_class() == "TButton" and str(w.cget("text")) == text:
+            return w
+        hit = find_button(w, text)
+        if hit is not None:
+            return hit
+    return None
+
+
+def test_gui_reset():
+    print("\nthe window: Reset in the File box")
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as exc:                                   # no tkinter or no display
+        print(f"       skipped: {exc}")
+        return
+    import xgeom_tool as XT
+    cwd = os.getcwd()
+    os.chdir(HERE)
+    try:
+        app = XT.App(root, "rudder")
+        root.update()
+        start = dict(app.ad.values)
+        app.set_value("H", 60.0, None)
+        app.curve.set("LE")
+        app.on_curve()
+        app.set_value("LE.dx3", -25.0, None)
+        app.nctrl.set(6)                                     # the LE with 6 control points
+        app.on_order()
+        root.update()
+        moved = max(abs(app.ad.values[n] - start[n]) for n in start if n in app.ad.values)
+        rows = len(app.rows)
+        btn = find_button(app.panel, "Reset")
+        btn.invoke()
+        app.update_views()
+        said, colour = app.status.cget("text"), app.status.cget("background")
+        root.update()
+        check("Reset beside Load ...: the sliders back to their starting values (H, the LE), the LE's 6 control "
+              "points kept and on the original again, the status bar says what was done",
+              [btn is not None, moved >= 20.0, app.ad.get("H") - start["H"], app.ad.order("LE"), len(app.rows) == rows,
+               max(abs(app.ad.get(n)) for n in app.ad.meta if n.startswith("LE.dx")),
+               [r for r in app.rows if r.name == "H"][0].val.get() == f"{start['H']:.3f}",
+               said.startswith("reset: every variable back to the value it started with; LE fitted to it again"),
+               colour == XT.STATUS["ok"][0]], [1, 1, 0, 5, 1, 0, 1, 1, 1], 1e-9)
+    finally:
+        root.destroy()
+        os.chdir(cwd)
+
+
 def test_gui():
     print("\nthe window (xgeom_tool.py)")
     try:
@@ -1218,11 +1356,13 @@ def main():
     test_loft()
     test_adapter()
     test_span()
+    test_reset()
     test_laws()
     test_from_cad()
     test_temp_cad()
     if "--gui" in sys.argv:
         test_gui()
+        test_gui_reset()
         test_gui_laws()
     print()
     if _FAILED:

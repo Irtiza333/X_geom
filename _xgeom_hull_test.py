@@ -105,6 +105,28 @@ def test_adapter(tmp):
     check("circular sections again: 2 curves, r' = r",
           [len(ad.names), ad.design.rp is None, np.abs(ad.design.radius("rp", x) - ad.design.radius("r", x)).max()],
           [2, 1, 0], 0)
+    rs = XH.HullAdapter()                                  # reset (9 Dec 2026): the file's values, the forms kept
+    start = dict(rs.values)
+    rs.set("nose", rs.get("nose") * 1.1)
+    rs.set("tail_r.t3", rs.get("tail_r.t3") + 0.05)
+    rs.set_bounds("middle", 2.5, 3.0)                      # the file's middle body (2.229 m) left out
+    rs.set_free("tail", False)
+    said1 = rs.reset()
+    back1 = max(abs(rs.values[k] - start[k]) for k in start)
+    rs.set_order("nose_r", 7)                              # as fitted: to the file
+    fitted = dict(rs.values)
+    rs.set("nose_r.b1", rs.get("nose_r.b1") * 1.05)
+    rs.set_elliptic(True)
+    rs.set("rp", 0.2)
+    said2 = rs.reset()
+    check("reset: every variable back to the file's value, the bounds and the free flags kept (the middle body "
+          "now outside its bounds: said); with a curve's order changed since and elliptical sections switched on, "
+          "both kept: the curve as the file's stations fitted at its order, r' = r again",
+          [back1, rs.bounds("middle") == (2.5, 3.0), rs.is_free("tail"), "outside the bounds as they are now: middle"
+           in said1, max(abs(rs.values[k] - fitted[k]) for k in fitted), rs.order("nose_r"), rs.elliptic,
+           len(rs.names), rs.get("rp") - rs.get("r"), "nose_r" in said2 and "fitted to it again" in said2,
+           np.abs(rs.design.radius("rp", x) - rs.design.radius("r", x)).max()],
+          [0, 1, 0, 1, 0, 7, 1, 4, 0, 1, 0], 1e-12)
     ad.out_dir = tmp
     ad.settings["plot"] = False
     res = ad.build_task("b")()

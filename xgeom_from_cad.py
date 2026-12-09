@@ -625,6 +625,7 @@ def rudder_from_planar(component, out_dir=None, progress=print, sections=None, p
     ad.design = RM.baseline_design(ad.orig, ad.settings["h_max"], ad.orders, ad.join)
     ad.meta = {}
     ad._rebuild()
+    ad.mark_loaded()                                 # what its reset goes back to: this rudder unchanged
     ad.save_file(setup)
     with open(src, "w") as fh:
         json.dump(dict(stamp, written=time.strftime("%d %b %Y %H:%M")), fh, indent=1)

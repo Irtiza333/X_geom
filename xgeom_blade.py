@@ -16,6 +16,10 @@ segments (set_segments):
   2 segments (para_control_bez_updated, x_blade): P1 (root) .. P7 (tip), P2 =
     P3 and P5 = P6 at the value of P4, so zero slope at P4; P4's position u4,
     the fractions d1, d2, the weights w23, w56 and the values v1, v4, v7.
+    set_segment_points (9 Dec 2026) adds control points to either segment:
+    free points between the root and P2 = P3 (A1 ..) or between P5 = P6 and
+    the tip (B1 ..), each with a position fraction and a value (da1, va1, ..;
+    db1, vb1, ..); the form's own points stay (blade_modify.TwoSegmentCurve).
 Each is a design variable or held, and independent or dependent on others
 through a relation (xgeom_relations.AdapterRelations: relation, set_relation,
 limits; the dependent ones follow when the others move). A change of either
@@ -29,7 +33,10 @@ curve fitted to the file, its variables free), one flagged Y a Bezier curve
 whose variables are free, within the file's range when given; radius, hub
 radius and hub height flagged Y free; with no vary line every curve fitted,
 blade_control.FREE free. load_params reads another component file; save_file
-writes the design, its variables and the settings as one (Save set-up).
+writes the design, its variables and the settings as one (Save set-up). reset
+(9 Dec 2026) takes every variable back to the value the file gives: the curves
+keep their present forms (one changed since is fitted to the file's table
+again), and bounds, free flags and relations stay.
 set_sections sets the sections of the
 XCAD points file and the 3D sections tab (blade_modify.section_stations).
 set_blades sets the number of blades Z (2 to 7; the parameter file's by
@@ -75,9 +82,6 @@ CONE_ROWS = (("radius", "radius R"), ("hub_radius", "root r"), ("hub_height", "h
              ("hub_base", "hub base r"), ("hub_top", "hub top r"), ("hub_x", "hub base x"))
 PART_LABELS = {"whole": "the whole propeller", "half": "half of it", "sector": "one blade on 1/Z of the hub"}
 PART_SHORT = {"whole": "whole propeller", "half": "half", "sector": "1 blade on 1/Z hub"}
-TWO_SEGMENT_ROWS = (("v1", "P1 value (root)"), ("d1", "P2=P3 d1"), ("w23", "P2=P3 weight"), ("u4", "P4 position"),
-                    ("v4", "P4 value"), ("d2", "P5=P6 d2"), ("w56", "P5=P6 weight"), ("v7", "P7 value (tip)"))
-TWO_SEGMENT_POINT = {"v1": 0, "d1": 1, "w23": 1, "u4": 3, "v4": 3, "d2": 4, "w56": 4, "v7": 6}   # control point
 
 
 class BladeAdapter(REL.AdapterRelations):
@@ -86,6 +90,7 @@ class BladeAdapter(REL.AdapterRelations):
     segment_options = (0, 1, 2)   # 0: as the parameter file has it ("file")
     build_label = "CAD"
     parts = BM.PARTS              # what the CAD writes: the tool offers the choice (set_part)
+    segment_points_range = BM.SEG_POINTS   # the control points a segment of a 2-segment curve may have
     hub_shapes = ("cylinder", "cone")
 
     def __init__(self, params=None):
@@ -115,6 +120,28 @@ class BladeAdapter(REL.AdapterRelations):
         self.as_fitted = set(BM.CURVES)             # curves still as the file has them (no variable changed)
         self._rebuild()
         self._original = None
+        self._loaded = self.design.copy()           # the design as the file gives it (reset)
+
+    def reset(self):
+        """Every variable back to the value the file gives (the design as it was loaded), whatever was moved
+        since. The curves keep the forms they have now: one whose form (segments, control points) was changed
+        since the file was read is fitted to the file's table again in its present form, as a change of form
+        fits it; a hub of another shape than the file's starts again as set_hub_shape gives it. Bounds, free
+        flags and relations stay as they are (the dependent variables follow), so a value may then lie outside
+        bounds narrowed since. Returns what was done, for the status bar."""
+        d = self._loaded.copy()
+        if d.hub_shape != self.design.hub_shape:
+            d = d.with_hub(self.design.hub_shape)
+        refitted = []
+        for c in BM.CURVES:
+            cur, old = self.design.curves[c], d.curves[c]
+            if (cur.segments, cur.order) != (old.segments, old.order):
+                d = BM.refit_to_file(self.params, d, c, cur.segments, cur.order)
+                refitted.append(c)
+        self.design = d
+        self.as_fitted = set(BM.CURVES)
+        self._rebuild()
+        return self.reset_text(refitted)
 
     def save_file(self, path):
         """Write the design, its variables (bounds, free flags, the dependent ones' relations) and the settings
@@ -241,12 +268,15 @@ class BladeAdapter(REL.AdapterRelations):
         return f"fitted to the curve as it was (largest change {100 * rel:.2f} % of its range)"
 
     def set_form(self, curve, segments, order=None):
-        """The curve as segments (0, 1, 2) and, with 1 segment, of the order given: fitted again (_refit);
+        """The curve as segments (0, 1, 2) and, with 1 segment, of the order given (2 segments: a pair, its
+        segments' orders with control points added, else the form's own): fitted again (_refit);
         xgeom_from_cad's best forms go in this way. Returns what was done."""
         segments = int(segments)
         if segments == 0:
             return self._refit(curve, 0, None)
-        order = int(self.settings["orders"].get(curve, BM.DEFAULT_ORDER) if order is None else order)
+        if segments == 2:                           # the form's own points, or a pair: its segments' orders
+            return self._refit(curve, 2, BM.form_order(2, order))
+        order = BM.form_order(1, self.settings["orders"].get(curve)) if order is None else int(order)
         if segments == 1 and not 1 <= order <= MAX_ORDER:
             raise ValueError(f"the order must lie in 1 .. {MAX_ORDER}")
         return self._refit(curve, segments, order)
@@ -270,10 +300,37 @@ class BladeAdapter(REL.AdapterRelations):
         if self.segments(curve) == 0:
             raise ValueError("the file's own distribution has no control points: 1 or 2 segments first")
         if self.segments(curve) != 1:
-            raise ValueError("a 2-segment curve has its 7 control points P1 .. P7")
+            raise ValueError("a 2-segment curve has its control points P1 .. P7; set_segment_points adds some to "
+                             "either segment")
         if not 1 <= order <= MAX_ORDER:
             raise ValueError(f"the order must lie in 1 .. {MAX_ORDER}")
         return self._refit(curve, 1, order)
+
+    def segment_points(self, curve):
+        """(first, second): the control points of the two segments of a 2-segment curve, 4 and 4 the form's own
+        (P1 .. P4 and P4 .. P7), more with points added; None for a curve of another form."""
+        cu = self.design.curves[curve]
+        if cu.segments != 2:
+            return None
+        m, n = BM.added_points(cu.order)
+        return 4 + m, 4 + n
+
+    def set_segment_points(self, curve, first, second):
+        """The control points of each segment of a 2-segment curve: 4 (the form's own) up to
+        blade_modify.SEG_POINTS[1]. Each one more adds a free control point to that segment, with a position
+        fraction and a value: A1 .. between the root P1 and P2 = P3 on the first, B1 .. between P5 = P6 and the
+        tip P7 on the second (variables da1, va1, ..; db1, vb1, ..); the form's own points, their weights and
+        the zero slope at P4 stay. The curve is fitted again (_refit), its variables renewed. Returns what was
+        done."""
+        if self.segments(curve) != 2:
+            raise ValueError("control points are added to the segments of a 2-segment curve: 2 segments first")
+        first, second = int(first), int(second)
+        lo, hi = BM.SEG_POINTS
+        if not (lo <= first <= hi and lo <= second <= hi):
+            raise ValueError(f"a segment of a 2-segment curve has {lo} .. {hi} control points")
+        if (first, second) == self.segment_points(curve):
+            return "unchanged"
+        return self._refit(curve, 2, BM.two_segment_order(first - lo, second - lo))
 
     def order(self, curve):
         return self.design.curves[curve].order
@@ -289,7 +346,7 @@ class BladeAdapter(REL.AdapterRelations):
             raise ValueError("a curve has 1 or 2 segments, or is the file's own (0)")
         if n == self.segments(curve):
             return "unchanged"
-        return self._refit(curve, n, self.settings["orders"].get(curve, BM.DEFAULT_ORDER))
+        return self._refit(curve, n, BM.form_order(n, self.settings["orders"].get(curve)) if n else None)
 
     # ---------------------------------------------------------------- rows
     def global_rows(self):
@@ -357,8 +414,8 @@ class BladeAdapter(REL.AdapterRelations):
         if cu.segments == 0:
             return [Row("pinned", "the file's", text="as the parameter file has it (vary N); 1 or 2 segments make "
                                                      "it a Bezier curve to change")]
-        if cu.segments == 2:
-            return [Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in TWO_SEGMENT_ROWS]
+        if cu.segments == 2:                        # P1 .. P7, the points added to its segments among them
+            return [Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in cu.rows()]
         n = cu.order
         rows = []
         for k in range(n + 1):
@@ -386,7 +443,7 @@ class BladeAdapter(REL.AdapterRelations):
         if name == "hub_x":
             return f"tip x {d.hub.x_tip:.3f}"
         curve, key = name.split(".")
-        k = TWO_SEGMENT_POINT[key] if self.segments(curve) == 2 else int(key[1:])
+        k = d.curves[curve].point(key) if self.segments(curve) == 2 else int(key[1:])
         return f"r/R {d.ctrl(curve)[k, 0]:.3f}"
 
     def ctrl_free(self, curve):
@@ -396,8 +453,7 @@ class BladeAdapter(REL.AdapterRelations):
             return np.zeros(len(cu.r), dtype=bool)
         free = {k: self.varies(f"{curve}.{k}") for k in cu.keys()}
         if cu.segments == 2:
-            groups = (("v1",), ("d1", "w23"), ("d1", "w23"), ("u4", "v4"), ("d2", "w56"), ("d2", "w56"), ("v7",))
-            return np.array([any(free[k] for k in g) for g in groups])
+            return np.array([any(free[k] for k in g) for g in cu.moves()])
         n = cu.order
         return np.array([free[f"v{k}"] or (0 < k < n and free[f"d{k}"]) for k in range(n + 1)])
 
@@ -430,9 +486,17 @@ class BladeAdapter(REL.AdapterRelations):
         e, rel = BM.fit_report(self.params, self.design)[curve]
         diff = f"largest difference from the parameter file {e:.3g} ({100 * rel:.2f} % of its range)"
         if self.segments(curve) == 2:
-            return (f"{BM.DESCRIPTIONS[curve]} against r/R, 2 rational cubic Bezier segments P1-P4 and P4-P7 "
+            m, n = BM.added_points(self.order(curve))
+            more = ("" if not m and not n else "; added: "
+                    + " and ".join(t for t in (f"A1 .. A{m}"[:2 if m == 1 else None] + " between the root and P2 = P3"
+                                               if m else "",
+                                               f"B1 .. B{n}"[:2 if n == 1 else None] + " between P5 = P6 and the tip"
+                                               if n else "") if t)
+                    + ", free points each placed by its fraction d of the way from the point before it")
+            return (f"{BM.DESCRIPTIONS[curve]} against r/R, 2 rational " + ("cubic " if not m and not n else "")
+                    + f"Bezier segments P1-P4 and P4-P7 "
                     f"(x_blade's form): P2 = P3 and P5 = P6 at P4's value, so zero slope at P4; d1 and d2 place "
-                    f"them between P4 and the root and the tip, w23 and w56 are their weights; {diff}")
+                    f"them between P4 and the root and the tip, w23 and w56 are their weights{more}; {diff}")
         return f"{BM.DESCRIPTIONS[curve]} against r/R, a Bezier curve from the root (C0) to the tip; {diff}"
 
     def set_blades(self, z):
@@ -711,7 +775,8 @@ class BladeViews:
     def _curve(self, pv, curve):
         """The selected distribution against r/R: the file's rows and spline,
         the design and its control polygon (free filled, held hollow; 2
-        segments: P1 .. P7 with the weights at P2 = P3 and P5 = P6)."""
+        segments: P1 .. P7 with the weights at P2 = P3 and P5 = P6, and the
+        points added to its segments, A1 .. and B1 ..)."""
         ax, a = self.ax_curve, self.a
         ax.cla()
         ax.grid(True, color=GRID, lw=0.6)
@@ -733,8 +798,8 @@ class BladeViews:
         free = a.ctrl_free(curve)
         ax.plot(p[free, 0], p[free, 1], "o", color=BLUE, ms=6, label="control point: free")
         ax.plot(p[~free, 0], p[~free, 1], "o", color=BLUE, ms=6, mfc="white", label="held")
-        if cu.segments == 2:
-            labels = ("P1", f"P2=P3 (w {cu.w23:.2f})", None, "P4", f"P5=P6 (w {cu.w56:.2f})", None, "P7")
+        if cu.segments == 2:                       # P1, A1 .., P2=P3, P4, P5=P6, B1 .., P7
+            labels = cu.names()
         else:
             labels = [f"C{k}" for k in range(len(p))]
         x0, x1 = ax.get_xlim()
