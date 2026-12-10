@@ -744,7 +744,23 @@ Code: `xgeom_space.py`, `Initial_sampling.py`, `xgeom_headless.py`, `pipeline_co
   reference) and `<case>_setup.txt` (the set-up; blade_control.FREE free); hull `<case>_table.txt` (the
   stations, a table file) and `<case>.txt` (the set-up; lengths and curves free); rudder `<case>_extraction/` and
   `<case>.txt` (the set-up, kind `rudder_h`, naming the extraction's files). The run is off the GUI thread (a hull a few seconds, the BB2 propeller about a
-  minute, the wind-tunnel rudder about two minutes). Needs OCC, as the extraction codes do.
+  minute, the wind-tunnel rudder about two minutes). Needs OCC, as the extraction codes do; they reach it
+  through cad_kernel since 10 Dec 2026 (the browser's kernel can run them). Everything is written into the
+  component's output folder (the rudder's extraction in `<case>_extraction/` inside it), and each set-up names
+  its files relative to itself. The frame each kind expects: a hull along x with its nose at the smallest x; a
+  rudder with its span along y, the root at the bottom (XGeom's own planar CAD has the span along z: turn it,
+  (x, y, z) to (x, z, -y), first); a propeller's axis is found.
+- The blade's hub, measured (10 Dec 2026, the user: the hub measured, the user confirms it): when the
+  propeller's file has a hub, its faces of revolution about the axis (cones, spheres, cylinders, also as
+  B-splines; its end planes left out) are fitted with the hub model, a cylinder or the cone from its base radius
+  to its top radius closed by the rounded nose (prop_hub.py), and taken when the model lies within 0.5 % of the
+  base radius of them (`blade_extraction.HUB_FIT`) and a cone's base is upstream; it goes into the set-up
+  (`hub_base_m`, `hub_top_m`, `hub_x_m`, `hub_height_m`; a cylinder off the generator line with `hub_x_m`), a
+  note says what was measured, and From CAD's status line says it, to be checked in the Blade and hub box. The
+  blade's root on a cone is where it leaves the cone completely: a cut below that is cut off by it. A file
+  without a hub: a cylinder of the root radius, as before. `blade_extraction.measure_hub(path)` measures it
+  before an extraction, for a form that shows the values (the web app's); `extract(..., measure=False)` and
+  `--no-hub-measure` leave it unmeasured.
 - `python xgeom_from_cad.py blade|hull|rudder <file> [--out DIR] [--case NAME]`: the same without the window;
   for the blade an extracted `<case>.txt` and for the hull a table file `<case>_table.txt` give the set-up alone (no
   OCC needed). For a planar table (a WingParams) `best_wing_forms` and `wing_setup` do the same.
@@ -993,3 +1009,18 @@ own rows, labels and control-point indices (`rows()`, `names()`, `point(key)`, `
 `segment_points_range` (blade, wing, fin, planar rudder); `set_order` on a 2-segment curve still raises
 ValueError. `design.ctrl(curve)` has more rows for a curve with added points (P1, A1 .., P2, P3, P4, P5, P6, B1
 .., P7). No key, kind or `preview()` entry changed.
+
+10 Dec 2026: From CAD on the kernel, and the blade's hub measured (GUI, above). For the web app: additive.
+`cad_kernel` has `plane_section(shape, origin, normal)`, `cylinder_section(shape, origin, axis, radius, length)`,
+`edge_range(edge)`, `edge_values(edge, t)`, `face_range(face)`, `face_values(face, u, v)` and an optional
+`spacing` at the end of `edge_points(edge, n, spacing='parameter')` ('length': evenly in arc length), 55
+functions; the contract test accepts an optional parameter added at the end of a kernel function (a note, as a
+new function is) and checks the seven on shapes whose answers are known where OCC is. `Rudder_geom_extraction`,
+`hull_extraction` and `blade_extraction` call only the kernel (they import with no binding: the contract test
+checks it, with `xgeom_from_cad`), their outputs the same to the last digit. In `Rudder_geom_extraction`
+`reframe_to_root_le` and `run()['trsf']` give `(m, t)` (x to m x + t) in the place of a gp_Trsf, a section's
+curves are edges, and `_plane_curves(lateral, origin, normal, what)` takes a point and a normal in the place of a
+gp_Pln. `blade_extraction.extract` takes `measure=True` at the end and returns `measured` and `hub_taken`; new
+`measure_hub(path)`, `measure_hub_faces(faces)`, `revolved_face(face)`, `hub_text(m)`. A propeller file with a hub
+now gets its own hub (before: always a cylinder of 2.02 times the root's axial extent), and on a cone the root
+where the blade leaves it. No file key is new or changed.

@@ -601,6 +601,37 @@ def test_hub(tmp, table):
            refused(BM.load_component, _without_tables(comp2, tmp))], [1, 0, 3, 1, 1, 1], 1e-7)
 
 
+def test_hub_measure():
+    print("\nthe hub measured from a file's faces (blade_extraction.measure_hub_faces, 10 Dec 2026)")
+    import cad_kernel as CK
+    if not CK.available():
+        print("       skipped: no pythonocc-core or cadquery-ocp")
+        return
+    import blade_extraction as BX
+    import prop_hub as PH
+    cone = PH.hub_solid(PH.HubProfile(200.0, 70.0, 800.0, -400.0))          # mm: the base plane at x -400
+    turned = CK.transformed(cone, np.diag([-1.0, -1.0, 1.0]), np.zeros(3))   # its nose towards -x
+    cyl = CK.cylinder((-312.5, 0.0, 0.0), (1.0, 0.0, 0.0), 126.0, 625.0)
+    truncated = CK.revolve(CK.planar_face(CK.wire([CK.line_edge(p, q) for p, q in (
+        ((0, 0, 0), (0, 200, 0)), ((0, 200, 0), (800, 70, 0)), ((800, 70, 0), (800, 0, 0)), ((800, 0, 0), (0, 0, 0)))])),
+        (0, 0, 0), (1, 0, 0), 2 * np.pi)                                       # a cone without the rounded nose
+    m1, m2, m3 = (BX.measure_hub_faces(CK.faces(s)) for s in (cone, turned, cyl))
+    m4 = BX.measure_hub_faces(CK.faces(truncated))
+    blade_face = CK.surface_face(np.array([[[x, 50.0 + 20.0 * y + 5.0 * x * y, 10.0 * x] for x in (0.0, 1.0, 2.0, 3.0)]
+                                           for y in (0.0, 1.0, 2.0, 3.0)]), [0.0] * 4 + [1.0] * 4, [0.0] * 4 + [1.0] * 4)
+    check("measure_hub_faces: a cone with its rounded nose (base radius 200, top 70, 800 long, the base plane at "
+          "x -400) back to the mm, its nose either way along x; a cylinder (radius 126, 625 long); a cone without "
+          "the nose does not fit the model (not taken); the faces of revolution found whatever their slope, a "
+          "blade-like face not; no faces, None",
+          [m1["shape"] == "cone", m1["base"], m1["top"], m1["height"], m1["x_base"], m1["x_tip"], m1["fit"] < 1e-4,
+           m2["x_base"], m2["x_tip"], m2["top"], m3["shape"] == "cylinder", m3["base"], m3["height"],
+           m3["fits"], m4["fits"], all(BX.revolved_face(f) or CK.surface_kind(f) == "plane" for f in CK.faces(cone)),
+           BX.revolved_face(blade_face), BX.measure_hub_faces([]) is None],
+          [1, 200, 70, 800, -400, 400, 1, 400, -400, 70, 1, 126, 625, 1, 0, 1, 0, 1], 1e-6)
+    print(f"       the cone without its nose: the model {m4['fit']:.1f} mm off ({100 * m4['fit'] / m4['base']:.1f} % of "
+          f"its base radius; taken within {100 * BX.HUB_FIT:g} %)")
+
+
 def test_root(tmp, table):
     print("\nthe root on its hub (blade_modify.root_on_hub): no root that is not completely on or inside the hub")
     import dataclasses
@@ -1423,6 +1454,10 @@ def test_cad(tmp, table):
           f"curves within " + ", ".join(f"{c} {100 * e:.2f} %" for c, e in err.items()) + " of their ranges below "
           f"r/R 0.9, the rake within {rake_err:.1e} D ({rake_err * 2.0 * res['R_mm']:.2f} mm); the rebuilt blade "
           f"within {res['deviation'][0, :, 0].max():.3f} mm of the cuts")
+    mc = res["measured"] or {}
+    check("the DRDC CAD's hub measured from it, taken: a cylinder of the hub's radius and height (0.8 m)",
+          [mc.get("shape") == "cylinder", mc.get("base"), mc.get("height"), res["hub_taken"],
+           res["hub"]["hub_height_m"]], [1, 1000 * design.hub_radius, 800, 1, 0.8], 1e-6)
     check("blade_extraction on the DRDC CAD: its one blade found, the hub sector and caps left out, the axis "
           "turned round (X_CAD's x runs downstream), R and the root as the design's; pitch, chord, thickness, "
           "camber and skew within 1.5 % of their ranges below r/R 0.9 and the rake within 5e-4 D (the "
@@ -1478,6 +1513,21 @@ def test_cad(tmp, table):
           [out2["part"] == "sector", out2["valid"], n_solids, valid, vol / out2["volume_mm3"],
            out2["root_ring_mm"] < 1000.0 * dc.hub.min_radius(*BM.root_extent(dc, p)),
            out2["footprint_gap_deg"] > 1.0], [1, 1, 1, 1, 1, 1, 1], 1e-6)
+    import blade_extraction as BX
+    back = BX.extract(out2["cad_paths"]["step"], "cone_back", tmp, stations_n=16, log=lambda *a, **k: None)
+    mh = back["measured"] or {}
+    fp = 1000.0 * BM.root_on_hub(dc, p)["footprint"]
+    print(f"       extracted again: the hub {BX.hub_text(mh)} (the model within {mh.get('fit', 0):.4f} mm); the root at "
+          f"r {back['table'][0, 0] * back['R_mm']:.2f} mm, the design's footprint up to "
+          f"{np.hypot(fp[:, 1], fp[:, 2]).max():.2f} mm")
+    check("blade_extraction on that sector measures its hub, taken: the cone of base radius 200 mm, top 70 mm and the "
+          "design's height (base plane to tip), the model on its faces, written as the component's hub; the one "
+          "blade of five faces found among the sector's faces; its root where it leaves the cone completely",
+          [mh.get("shape") == "cone", mh.get("base"), mh.get("top"), mh.get("height"), mh.get("fit", 1.0) < 1e-3,
+           back["hub_taken"], back["blades"], 1000 * back["hub"]["hub_base_m"], 1000 * back["hub"]["hub_top_m"],
+           1000 * back["hub"]["hub_height_m"],
+           abs(back["table"][0, 0] * back["R_mm"] - np.hypot(fp[:, 1], fp[:, 2]).max()) < 2.0],
+          [1, 200, 70, 1000 * dc.hub_height, 1, 1, 1, 200, 70, 1000 * dc.hub_height, 1], 1e-3)
     hub_mm = dc.hub.scaled(1000.0)
     inside = CK.box((-50.0, -20.0, 30.0), (50.0, 20.0, 60.0))        # in the hub's radius everywhere (mm)
     outside = CK.box((150.0, -20.0, 60.0), (210.0, 20.0, 150.0))     # part of it out of the cone's narrow end
@@ -1589,6 +1639,7 @@ def main():
         test_forms(tmp)
         test_hub(tmp, table)
         test_root(tmp, table)
+        test_hub_measure()
         if test_geometry(tmp, table):
             test_adapter(tmp, table)
             test_adapter_points(tmp, table)

@@ -6,9 +6,11 @@ OpenCascade): each function on simple shapes whose answers are known (a box, a
 cube sewn from six faces, a loft between two squares, a B-spline face, a
 cylinder, a turned rectangle, the booleans of two boxes, an arc, a prism, a
 patch of a cylinder, a rational quarter cylinder, a curve through points, a
-cylinder made B-splines, STEP and IGES written and read back), and that the modules moved over to it call no
-OpenCascade themselves. Without pythonocc-core or cadquery-ocp only the second
-part runs.
+cylinder made B-splines, STEP and IGES written and read back; 10 Dec 2026: the
+cuts by a plane and by a cylinder, an edge's and a face's parameters and points,
+points evenly in arc length), and that the modules moved over to it call no
+OpenCascade themselves (the extraction modules too since 10 Dec 2026). Without
+pythonocc-core or cadquery-ocp only the second part runs.
 
     python _cad_kernel_test.py
 """
@@ -25,7 +27,9 @@ import cad_kernel as CK
 _FAILED = []
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOVED = ("xcad_loft.py", "X_CAD_new.py", "prop_hub.py",   # the modules that reach OpenCascade only through
-         "vehicle_cad.py", "wing_modify.py", "hull_modify.py")  # the kernel (27 Nov 2026: steps 1, 2 and 3)
+         "vehicle_cad.py", "wing_modify.py", "hull_modify.py",  # the kernel (27 Nov 2026: steps 1, 2 and 3;
+         "Rudder_geom_extraction.py", "hull_extraction.py",     # 10 Dec 2026: the extraction modules, From CAD)
+         "blade_extraction.py")
 
 
 def check(name, got, want, tol):
@@ -217,6 +221,69 @@ def test_kernel(tmp):
     check("tessellate: the cube's triangles, every one facing outward", [len(tris) >= 12, outward.all()], [1, 1], 0)
 
 
+def test_sections():
+    print(f"\nthe cuts and the sampling (10 Dec 2026: From CAD on the kernel)")
+    b = CK.box((0.0, 0.0, 0.0), (2.0, 3.0, 4.0))
+    cut = CK.plane_section(b, (0.0, 0.0, 1.0), (0.0, 0.0, 1.0))
+    pts = np.vstack([CK.edge_points(e, 7) for e in cut])
+    tilted = CK.plane_section(b, (1.0, 1.5, 2.0), (1.0, 0.0, 1.0) / np.sqrt(2.0))
+    tp = np.vstack([CK.edge_points(e, 7) for e in tilted])
+    check("plane_section: the box 2 x 3 x 4 cut at z 1, four edges on z 1 round the 2 x 3 rectangle; a plane "
+          "that misses it, no edge; a tilted plane through its centre, its points on the plane",
+          [len(cut), np.abs(pts[:, 2] - 1.0).max(), *pts.min(axis=0)[:2], *pts.max(axis=0)[:2],
+           len(CK.plane_section(b, (0.0, 0.0, 9.0), (0.0, 0.0, 1.0))),
+           np.abs((tp - (1.0, 1.5, 2.0)) @ (1.0, 0.0, 1.0)).max()], [4, 0, 0, 0, 2, 3, 0, 0], 1e-9)
+    c = CK.box((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
+    ring = CK.cylinder_section(c, (-2.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.5, 4.0)
+    rp = np.vstack([CK.edge_points(e, 40) for e in ring])
+    short = CK.cylinder_section(c, (-2.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.5, 1.5)
+    check("cylinder_section: the cube of side 2 cut by the cylinder of radius 0.5 on x from x -2, 4 long: the "
+          "two circles where it meets the cube's ends (x -1 and 1), points at radius 0.5; 1.5 long: the one at "
+          "x -1", [len(ring), np.abs(np.hypot(rp[:, 1], rp[:, 2]) - 0.5).max(), *np.unique(np.round(rp[:, 0], 9)),
+                   len(short)], [2, 0, -1, 1, 1], 1e-9)
+    line = CK.line_edge((0.0, 0.0, 0.0), (3.0, 0.0, 0.0))
+    arc = CK.arc_edge((2.0, 0.0, 0.0), (np.sqrt(2.0), np.sqrt(2.0), 0.0), (0.0, 2.0, 0.0))
+    t0, t1 = CK.edge_range(arc)
+    av = CK.edge_values(arc, np.linspace(t0, t1, 11))
+    check("edge_range, edge_values: a straight edge 3 long (0 .. 3); the quarter circle of radius 2 (0 .. pi/2), "
+          "its 11 points on the circle, its ends; one parameter alone",
+          [*CK.edge_range(line), t0, t1, np.abs(np.hypot(av[:, 0], av[:, 1]) - 2.0).max(), *av[0], *av[-1],
+           *CK.edge_values(line, 1.5)[0]],
+          [0, 3, 0, np.pi / 2, 0, 2, 0, 0, 0, 2, 0, 1.5, 0, 0], 1e-12)
+    on_arc = CK.edge_points(arc, 11, spacing="length")
+    a_step = np.linalg.norm(np.diff(on_arc, axis=0), axis=1)
+    curve = CK.bspline_edge(np.array([[0.0, 0.0, 0.0], [1.0, 3.0, 0.0], [2.0, -3.0, 0.0], [6.0, 0.0, 0.0]]),
+                            np.array([0.0] * 4 + [1.0] * 4), 3)
+    even = CK.edge_points(curve, 21, spacing="length")
+    step = np.linalg.norm(np.diff(even, axis=0), axis=1)
+    by_t = CK.edge_points(curve, 21)
+    t_step = np.linalg.norm(np.diff(by_t, axis=0), axis=1)
+    try:
+        CK.edge_points(curve, 3, spacing="arc")
+        refused = 0
+    except ValueError:
+        refused = 1
+    check("edge_points evenly in arc length: on the quarter circle its 11 steps alike to 1e-9 of the length; on "
+          "an S-shaped cubic 21 points (GCPnts_QuasiUniformAbscissa: the chords alike to 0.5 % of the length, "
+          "evenly in the parameter 5 % apart), both ends; the default as before; another spacing refused",
+          [(a_step.max() - a_step.min()) / a_step.sum(), (step.max() - step.min()) / step.sum() < 0.005,
+           (t_step.max() - t_step.min()) / t_step.sum() > 0.05, *even[0], *even[-1],
+           np.abs(by_t - CK.edge_values(curve, np.linspace(0, 1, 21))).max(), refused],
+          [0, 1, 1, 0, 0, 0, 6, 0, 0, 0, 1], 1e-9)
+    cyl = CK.cylinder((1.0, 0.0, 0.0), (1.0, 0.0, 0.0), 2.0, 10.0)
+    side = next(f for f in CK.faces(cyl) if CK.surface_kind(f) == "cylinder")
+    u0, u1, v0, v1 = CK.face_range(side)
+    uu, vv = np.meshgrid(np.linspace(u0, u1, 5), np.linspace(v0, v1, 5), indexing="ij")
+    fv = CK.face_values(side, uu.ravel(), vv.ravel())
+    cap = next(f for f in CK.faces(cyl) if CK.surface_kind(f) == "plane")
+    q = CK.face_values(cap, *zip(*[(a, b) for a, b in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))]))
+    n = np.cross(q[1] - q[0], q[2] - q[0])
+    check("face_range, face_values: the cylinder of radius 2 from x 1, 10 long: its side over 0 .. 2 pi and its "
+          "length, a 5 x 5 grid of points on it (radius 2, x 1 .. 11); an end's normal from three of its points, "
+          "along x", [u1 - u0, v1 - v0, np.abs(np.hypot(fv[:, 1], fv[:, 2]) - 2.0).max(), fv[:, 0].min(),
+                      fv[:, 0].max(), abs(n[0]) / np.linalg.norm(n)], [2.0 * np.pi, 10, 0, 1, 11, 1], 1e-12)
+
+
 def main():
     print("cad_kernel self-check")
     test_seam()
@@ -225,6 +292,7 @@ def main():
     else:
         with tempfile.TemporaryDirectory() as tmp:
             test_kernel(tmp)
+            test_sections()
     print()
     if _FAILED:
         print(f"{len(_FAILED)} check(s) FAILED: " + ", ".join(_FAILED))

@@ -60,8 +60,20 @@ Measures
     faces(shape), count_faces(shape)  a shape's faces (handles), how many
     is_same(a, b)                     a and b the same shape (any orientation)
     free_wires(shape, tol)            the closed wires along which its faces have no neighbour
-    edge_points(edge, n)              n points (n, 3) along an edge, evenly in its parameter, ends included
+    edge_points(edge, n, spacing='parameter')
+                                      n points (n, 3) along an edge, ends included: evenly in its parameter, or
+                                      evenly in arc length (spacing 'length')
+    edge_range(edge)                  (t0, t1): the edge's parameter range
+    edge_values(edge, t)              the edge's points (n, 3) at the parameters t (n,)
     surface_points(surface, u, v)     the surface's points (n, 3) at the parameter pairs (u[i], v[i])
+    face_range(face)                  (u0, u1, v0, v1): the face's parameter ranges
+    face_values(face, u, v)           the face's points (n, 3) at the parameter pairs (u[i], v[i])
+    plane_section(shape, origin, normal)
+                                      the edges where the plane through origin with the unit normal cuts the
+                                      shape ([] when it misses)
+    cylinder_section(shape, origin, axis, radius, length)
+                                      the edges where the cylinder of the radius about the unit axis through
+                                      origin, running length from it, cuts the shape ([] when it misses)
     surface_kind(face)                its surface's kind: 'plane', 'cylinder', 'cone', 'sphere', 'torus',
                                       'bezier', 'bspline', 'revolution', 'extrusion', 'offset' or 'other'
     mass_properties(shape, eps=1e-7)  (volume, area), adaptive integration to the relative error eps
@@ -83,10 +95,12 @@ Files
     view(shape, title)                the pythonocc viewer (desktop; blocks until closed)
 
 Moving over (27 Nov 2026): xcad_loft (step 1), X_CAD_new and prop_hub (step
-2), vehicle_cad, wing_modify and hull_modify (step 3) call only these. The
-extraction modules still reach OpenCascade through the binding helpers _occ,
-_static and _topods (also as xcad_loft._occ, ...), until they move to the
-kernel's functions too.
+2), vehicle_cad, wing_modify and hull_modify (step 3) call only these; since
+10 Dec 2026 the extraction modules of From CAD too (Rudder_geom_extraction,
+hull_extraction, blade_extraction: Eddie's note, From CAD in the browser), with
+the sections, the edge and face sampling and edge_points' arc-length spacing
+added for them (their outputs the same to the last digit). The binding helpers
+_occ, _static and _topods are left for the tests and the case study's scripts.
 _cad_kernel_test.py checks the kernel on its own, and that the modules moved
 over call no OpenCascade themselves.
 """
@@ -576,14 +590,43 @@ def count_faces(shape):
     return len(faces(shape))
 
 
-def edge_points(edge, n):
-    """n points (n, 3) along an edge, evenly in its curve's parameter, its ends included."""
+def edge_points(edge, n, spacing="parameter"):
+    """n points (n, 3) along an edge, its ends included: evenly in its curve's parameter ('parameter'), or
+    evenly in arc length ('length': GCPnts_QuasiUniformAbscissa, evenly in the parameter when that fails;
+    10 Dec 2026, what the extraction codes sample their cuts with)."""
     c = _occ("BRepAdaptor", "BRepAdaptor_Curve")(edge)
+    if spacing == "length":
+        try:
+            d = _occ("GCPnts", "GCPnts_QuasiUniformAbscissa")(c, int(n))
+            ts = [d.Parameter(i) for i in range(1, d.NbPoints() + 1)]
+        except Exception:                                   # noqa: BLE001 - as the extraction codes have done
+            ts = np.linspace(c.FirstParameter(), c.LastParameter(), n)
+    elif spacing == "parameter":
+        ts = np.linspace(c.FirstParameter(), c.LastParameter(), n)
+    else:
+        raise ValueError(f"edge_points: spacing is 'parameter' or 'length', not {spacing!r}")
     out = []
-    for t in np.linspace(c.FirstParameter(), c.LastParameter(), n):
+    for t in ts:
         p = c.Value(float(t))
         out.append((p.X(), p.Y(), p.Z()))
-    return np.array(out)
+    return np.array(out, dtype=float).reshape(-1, 3)
+
+
+def edge_range(edge):
+    """(t0, t1): the first and the last parameter of the edge's curve (as the edge bounds it)."""
+    c = _occ("BRepAdaptor", "BRepAdaptor_Curve")(edge)
+    return float(c.FirstParameter()), float(c.LastParameter())
+
+
+def edge_values(edge, t):
+    """The points (n, 3) of the edge's curve at the parameters t (n,): one call for many (the browser's kernel
+    answers it in one round trip)."""
+    c = _occ("BRepAdaptor", "BRepAdaptor_Curve")(edge)
+    out = []
+    for a in np.atleast_1d(np.asarray(t, dtype=float)):
+        p = c.Value(float(a))
+        out.append((p.X(), p.Y(), p.Z()))
+    return np.array(out, dtype=float).reshape(-1, 3)
 
 
 def surface_points(surface, u, v):
@@ -593,6 +636,54 @@ def surface_points(surface, u, v):
         p = surface.Value(float(a), float(b))
         out.append((p.X(), p.Y(), p.Z()))
     return np.array(out, dtype=float).reshape(-1, 3)
+
+
+def face_range(face):
+    """(u0, u1, v0, v1): the parameter ranges of the face's surface over the face (BRepAdaptor_Surface: the
+    bounds of its wires in the surface's parameters)."""
+    a = _occ("BRepAdaptor", "BRepAdaptor_Surface")(face)
+    return (float(a.FirstUParameter()), float(a.LastUParameter()), float(a.FirstVParameter()),
+            float(a.LastVParameter()))
+
+
+def face_values(face, u, v):
+    """The points (n, 3) of the face's surface at the parameter pairs (u[i], v[i]), with the face's location:
+    surface_points of a face."""
+    a = _occ("BRepAdaptor", "BRepAdaptor_Surface")(face)
+    out = []
+    for p_u, p_v in zip(np.atleast_1d(np.asarray(u, dtype=float)), np.atleast_1d(np.asarray(v, dtype=float))):
+        p = a.Value(float(p_u), float(p_v))
+        out.append((p.X(), p.Y(), p.Z()))
+    return np.array(out, dtype=float).reshape(-1, 3)
+
+
+def _section(shape, tool):
+    """The edges of BRepAlgoAPI_Section of the shape with the tool (a plane or a face), approximated, with their
+    p-curves on the shape: the extraction codes' cut. RuntimeError when it fails."""
+    algo = _occ("BRepAlgoAPI", "BRepAlgoAPI_Section")(shape, tool, False)
+    algo.ComputePCurveOn1(True)
+    algo.Approximation(True)
+    algo.Build()
+    if not algo.IsDone():
+        raise RuntimeError("section failed")
+    return shapes(algo.Shape(), "EDGE")
+
+
+def plane_section(shape, origin, normal):
+    """The edges where the plane through the point origin (3,) with the unit normal (3,) cuts the shape: [] when
+    the plane misses it (the caller says whether that is an error); RuntimeError('section failed')."""
+    gp_Pln, gp_Pnt, gp_Dir = _occ("gp", "gp_Pln", "gp_Pnt", "gp_Dir")
+    return _section(shape, gp_Pln(gp_Pnt(*[float(v) for v in origin]), gp_Dir(*[float(v) for v in normal])))
+
+
+def cylinder_section(shape, origin, axis, radius, length):
+    """The edges where the cylinder of the radius, its axis through the point origin along the unit axis and
+    running length from origin, cuts the shape: [] when it misses; RuntimeError('section failed')."""
+    gp_Cylinder, gp_Ax3, gp_Pnt, gp_Dir = _occ("gp", "gp_Cylinder", "gp_Ax3", "gp_Pnt", "gp_Dir")
+    cyl = gp_Cylinder(gp_Ax3(gp_Pnt(*[float(v) for v in origin]), gp_Dir(*[float(v) for v in axis])),
+                      float(radius))
+    tool = _occ("BRepBuilderAPI", "BRepBuilderAPI_MakeFace")(cyl, 0.0, 2.0 * np.pi, 0.0, float(length)).Face()
+    return _section(shape, tool)
 
 
 _SURFACE_KINDS = (("Plane", "plane"), ("Cylinder", "cylinder"), ("Cone", "cone"), ("Sphere", "sphere"),

@@ -54,11 +54,24 @@ How (per blade, the one --blade picks, the first found by default):
             skew-induced rake with the other sign, and this line a +)
   tip       the row at r/R 1 continued from the last three cuts (a quadratic
             per column); --tip-pitch sets its P/D (a drawing's value)
-  hub       not read from the file: --hub BASE TOP HEIGHT X (mm; prop_hub.py's
-            cone, X the base plane on the axis in the file's frame) is written as
-            hub_base_m, hub_top_m, hub_x_m and hub_height_m, else a cylinder of
-            the root radius, --hub-height long (default 2.02 times the root
-            section's axial extent, to 0.1 m; hub_new's margin), centred on x0
+  hub       measured from the file when it has one (10 Dec 2026, the user: the
+            hub measured, the user confirms it): its faces of revolution about
+            the axis (cones, spheres, cylinders, also as B-splines; planes
+            normal to the axis are its ends) fitted with prop_hub.py's model, a
+            cylinder, or a cone from its base radius (the larger end) to its top
+            radius closed by the rounded nose; taken when the model lies within
+            HUB_FIT of the base radius of the faces, and when a cone's base is
+            upstream, as the model has it (the log and the report say what was
+            measured and how close; measure_hub(path) gives it before an
+            extraction, for a form to show). The blade's root is then where it
+            leaves a cone completely (its footprint's outermost point): a cut
+            below it is cut off by the cone. Else --hub BASE TOP HEIGHT X (mm;
+            prop_hub.py's cone, X the base plane on the axis in the file's
+            frame) is written as hub_base_m, hub_top_m, hub_x_m and
+            hub_height_m, or a cylinder of the root radius, --hub-height long
+            (default 2.02 times the root section's axial extent, to 0.1 m;
+            hub_new's margin), centred on x0; --no-hub-measure: that cylinder
+            whatever the file has
 
 Written (--out, default outputs/blade): <case>.txt (the component file: every
 distribution a table curve, radius, hub radius and hub height held, the hub,
@@ -75,7 +88,8 @@ the fit's).
         --x0 1350 --hub 800 140 1570 1930 --tip-pitch 0.83
     python blade_extraction.py blade.step                        # any propeller: D measured, the hub a cylinder
 
-Needs pythonocc-core (OCC.Core) or cadquery-ocp (OCP), through xcad_loft's shim.
+Needs pythonocc-core (OCC.Core) or cadquery-ocp (OCP), through cad_kernel.py (10 Dec 2026: this module calls
+no binding itself, so the browser's kernel can run it).
 """
 
 from __future__ import annotations
@@ -94,7 +108,7 @@ if HERE not in sys.path:
 
 import airfoils                                            # noqa: E402
 import blade_modify as BM                                  # noqa: E402
-import xcad_loft as XL                                     # noqa: E402
+import cad_kernel as CK                                    # noqa: E402
 import xgeom_files as XF                                   # noqa: E402
 
 TE_END = 1.005                     # para.py's closing station, x/c'
@@ -107,80 +121,53 @@ BLUNT_FRAC = 0.05                  # the LE test: the thickness this fraction of
 TOUCH = 0.05                       # mm: faces whose edges come this close share a blade
 TABLE_HEAD = "x/c,camber (% c),camber slope,half thickness / max thickness"
 HUB_HEIGHT_FACTOR = 2.02           # a cylinder hub: this times the root section's axial extent, to 0.1 m
+HUB_FIT = 0.005                    # a measured hub is taken when its model lies within this fraction of the base
+                                   # radius of the hub's faces
 
 
 # --------------------------------------------------------------------------
-# OCC: reading, faces, cuts
+# CAD: reading, faces, cuts (cad_kernel)
 # --------------------------------------------------------------------------
 
 def read_cad(path):
     """The shape of a STEP or IGES file."""
     if path.lower().endswith((".stp", ".step")):
-        return XL.read_step(path)
-    return XL.read_iges(path)
+        return CK.read_step(path)
+    return CK.read_iges(path)
 
 
 def _faces(shape):
-    import vehicle_cad as VC
-    return VC._shapes(shape, "FACE")
+    return CK.shapes(shape, "FACE")
 
 
 def _edges(shape):
-    import vehicle_cad as VC
-    return VC._shapes(shape, "EDGE")
+    return CK.shapes(shape, "EDGE")
 
 
 def _polyline(edge, n):
-    BRepAdaptor_Curve = XL._occ("BRepAdaptor", "BRepAdaptor_Curve")
-    GCPnts = XL._occ("GCPnts", "GCPnts_QuasiUniformAbscissa")
-    c = BRepAdaptor_Curve(edge)
-    try:
-        d = GCPnts(c, n)
-        ts = [d.Parameter(i) for i in range(1, d.NbPoints() + 1)]
-    except Exception:
-        ts = np.linspace(c.FirstParameter(), c.LastParameter(), n)
-    return np.array([[c.Value(float(t)).X(), c.Value(float(t)).Y(), c.Value(float(t)).Z()] for t in ts])
+    """n points along an edge, evenly in arc length."""
+    return CK.edge_points(edge, int(n), spacing="length")
 
 
 def face_points(face, n=15):
     """Points on a face: its edges sampled and its surface on an n x n grid of its parameter range."""
-    BRepAdaptor_Surface = XL._occ("BRepAdaptor", "BRepAdaptor_Surface")
-    a = BRepAdaptor_Surface(face)
-    uu = np.linspace(a.FirstUParameter(), a.LastUParameter(), n)
-    vv = np.linspace(a.FirstVParameter(), a.LastVParameter(), n)
-    grid = np.array([[a.Value(float(u), float(v)).X(), a.Value(float(u), float(v)).Y(),
-                      a.Value(float(u), float(v)).Z()] for u in uu for v in vv])
+    u0, u1, v0, v1 = CK.face_range(face)
+    uu, vv = np.meshgrid(np.linspace(u0, u1, n), np.linspace(v0, v1, n), indexing="ij")
+    grid = CK.face_values(face, uu.ravel(), vv.ravel())             # u outer, v inner
     return np.vstack([grid] + [_polyline(e, 30) for e in _edges(face)])
 
 
 def mesh_points(shape, deflection=1.0):
     """The vertices of a triangulation of the shape (mm): its surface, trimmed as it is."""
-    BRepMesh = XL._occ("BRepMesh", "BRepMesh_IncrementalMesh")
-    BRep_Tool = XL._occ("BRep", "BRep_Tool")
-    TopLoc_Location = XL._occ("TopLoc", "TopLoc_Location")
-    BRepMesh(shape, float(deflection), False, 0.5, True)
-    out = []
-    for f in _faces(shape):
-        loc = TopLoc_Location()
-        tri = XL._static(BRep_Tool, "Triangulation")(f, loc)
-        if tri is None:
-            continue
-        try:
-            pts = [tri.Node(i) for i in range(1, tri.NbNodes() + 1)]
-        except Exception:                                       # an older binding
-            nodes = tri.Nodes()
-            pts = [nodes.Value(i) for i in range(1, nodes.Length() + 1)]
-        t = loc.Transformation()
-        out.append(np.array([[q.Transformed(t).X(), q.Transformed(t).Y(), q.Transformed(t).Z()] for q in pts]))
-    if not out:
+    pts = CK.tessellate(shape, float(deflection), 0.5)[0]
+    if not len(pts):
         raise RuntimeError("the shape has no faces to mesh")
-    return np.vstack(out)
+    return pts
 
 
 def turned(shape, m):
     """The shape under the rotation (or reflection) matrix m, about the origin."""
-    import vehicle_cad as VC
-    return VC.transformed(shape, np.asarray(m, dtype=float), np.zeros(3))
+    return CK.transformed(shape, np.asarray(m, dtype=float), np.zeros(3))
 
 
 def principal_axes(pts):
@@ -272,16 +259,31 @@ def is_revolved(pts, tol=1.0e-3):
     return bool(spread) and max(spread) < 0.02 * max(np.ptp(r), np.ptp(x))
 
 
+def revolved_face(face, n=7, tol=1.0e-6):
+    """Is the face's surface one of revolution about x: its lines of one parameter, the other held, circles about
+    x (a cone, a sphere, a cylinder, a torus or a surface of revolution about x, and their B-spline forms, which
+    keep the circles)? A test on the surface, whatever its slope: is_revolved's bins take a steep cone for a
+    blade's face (10 Dec 2026)."""
+    u0, u1, v0, v1 = CK.face_range(face)
+    uu, vv = np.meshgrid(np.linspace(u0, u1, n), np.linspace(v0, v1, n), indexing="ij")
+    p = CK.face_values(face, uu.ravel(), vv.ravel()).reshape(n, n, 3)
+    x, r = p[..., 0], np.hypot(p[..., 1], p[..., 2])
+    size = max(1.0, float(np.ptp(p.reshape(-1, 3), axis=0).max()))
+    return any(float(np.ptp(x, axis=k).max()) < tol * size and float(np.ptp(r, axis=k).max()) < tol * size
+               for k in (0, 1))
+
+
 def blades_of(shape):
     """The blades of a propeller shape (its axis along x): (blades, hub_faces, points), the blades lists of
-    faces that touch along their edges (faces of revolution about x are the hub's)."""
+    faces that touch along their edges (faces of revolution about x are the hub's: is_revolved's test on their
+    points, or revolved_face's on their surfaces)."""
     from scipy.spatial import cKDTree
     faces = _faces(shape)
     if not faces:
         raise RuntimeError("the file has no faces")
     edges = [np.vstack([_polyline(e, 40) for e in _edges(f)]) for f in faces]
     samples = [face_points(f) for f in faces]
-    hub = [i for i, p in enumerate(samples) if is_revolved(p)]
+    hub = [i for i, p in enumerate(samples) if is_revolved(p) or revolved_face(faces[i])]
     rest = [i for i in range(len(faces)) if i not in hub]
     n = len(rest)
     adj = np.zeros((n, n), dtype=bool)
@@ -312,14 +314,106 @@ def blades_of(shape):
 
 
 def compound(faces):
-    BRep_Builder = XL._occ("BRep", "BRep_Builder")
-    TopoDS_Compound = XL._occ("TopoDS", "TopoDS_Compound")
-    c = TopoDS_Compound()
-    b = BRep_Builder()
-    b.MakeCompound(c)
+    return CK.compound(faces)
+
+
+# --------------------------------------------------------------------------
+# The hub, measured
+# --------------------------------------------------------------------------
+
+def hub_points(faces, n=25):
+    """(x, r) of points on a hub's faces (an n x n grid of each face's parameters), its ends (planes normal to x)
+    left out."""
+    xr = []
     for f in faces:
-        b.Add(c, f)
-    return c
+        u0, u1, v0, v1 = CK.face_range(f)
+        uu, vv = np.meshgrid(np.linspace(u0, u1, n), np.linspace(v0, v1, n), indexing="ij")
+        p = CK.face_values(f, uu.ravel(), vv.ravel())
+        x, r = p[:, 0], np.hypot(p[:, 1], p[:, 2])
+        if np.ptp(x) <= 1e-6 * max(1.0, float(np.ptp(r))):         # an end: a plane normal to x
+            continue
+        xr.append(np.column_stack((x, r)))
+    return np.vstack(xr) if xr else np.zeros((0, 2))
+
+
+def hub_model(m):
+    """The prop_hub.HubProfile of a measured hub (measure_hub_faces), its base plane at x 0 and its tip at x
+    height: the radius at a distance d from the base plane is hub_model(m).radius(d)."""
+    from prop_hub import HubProfile
+    return HubProfile(m["base"], m["top"], m["height"], 0.0)
+
+
+def measure_hub_faces(faces):
+    """The hub of a propeller (its axis along x), from its faces (blades_of's hub faces; those of revolution
+    about x are taken): None when there are none, else a dict, mm in the faces' frame: shape 'cylinder' or
+    'cone'; base, the radius at the base plane (the larger end; a cylinder's radius); top, the cone's end radius
+    where the rounded nose starts (None: a cylinder); height, base plane to tip; x_base, x_tip; fit, the model's
+    largest difference from the faces; fits, fit within HUB_FIT of the base radius; faces, how many measured."""
+    from scipy.optimize import minimize_scalar
+    rev = [f for f in faces if revolved_face(f) or is_revolved(face_points(f))]
+    xr = hub_points(rev)
+    if len(xr) < 10:
+        return None
+    x, r = xr[:, 0], xr[:, 1]
+    xa, xb = float(x.min()), float(x.max())
+    height = xb - xa
+    if not height > 0.0:
+        return None
+    band = 0.01 * height
+    ra, rb = float(r[x <= xa + band].max()), float(r[x >= xb - band].max())
+    x_base, sgn, base = (xb, -1.0, rb) if rb >= ra else (xa, 1.0, ra)
+    out = {"faces": len(rev), "base": base, "height": height, "x_base": x_base, "x_tip": x_base + sgn * height}
+    if float(np.ptp(r)) <= 1e-3 * base:                             # one radius: a cylinder
+        out.update(shape="cylinder", base=float(r.mean()), top=None, fit=0.5 * float(np.ptp(r)))
+    else:
+        d = np.clip((x - x_base) * sgn, 0.0, height)
+
+        def err(top, worst=False):
+            try:
+                e = hub_model({"base": base, "top": float(top), "height": height}).radius(d) - r
+            except ValueError:                                     # the height too short for that nose
+                return np.inf
+            return float(np.abs(e).max()) if worst else float(np.sqrt(np.mean(e ** 2)))
+        best = minimize_scalar(err, bounds=(1e-3 * base, base), method="bounded",
+                               options={"xatol": 1e-10 * base})
+        out.update(shape="cone", top=float(best.x), fit=err(best.x, worst=True))
+    out["fits"] = bool(out["fit"] <= HUB_FIT * out["base"])
+    return out
+
+
+def measure_hub(path, axis="auto"):
+    """The hub of a propeller's CAD file as extract measures it, for a form to show before the extraction runs
+    (the web app's): measure_hub_faces' dict, its x along the axis in the file's frame (--hub's X), with axis
+    (the axis' unit vector in the file); None when the file has no faces of revolution about the axis. Whether a
+    cone's base is upstream, as the model has it, extract tells (it finds the leading edge)."""
+    shape = read_cad(path)
+    if axis == "auto":
+        ax = find_axis(shape, mesh_points(shape))[0]
+    else:
+        ax = np.array({"x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}[axis], dtype=float)
+    _, hub_faces, _ = blades_of(turned(shape, frame_to_x(ax)))
+    out = measure_hub_faces(hub_faces)
+    if out is not None:
+        out["axis"] = [float(v) for v in ax]
+    return out
+
+
+def hub_text(m):
+    """A measured hub in words (mm)."""
+    if m["shape"] == "cylinder":
+        return (f"a cylinder of radius {m['base']:.2f} mm, {m['height']:.2f} mm long (x {min(m['x_base'], m['x_tip']):.2f} "
+                f"to {max(m['x_base'], m['x_tip']):.2f})")
+    return (f"a cone of base radius {m['base']:.2f} mm and top radius {m['top']:.2f} mm with its rounded nose, "
+            f"{m['height']:.2f} mm from the base plane (x {m['x_base']:.2f}) to the tip")
+
+
+def footprint_top(blade_points, m, tol):
+    """The largest radius at which the blade's edge points (n, 3) lie on the measured hub (within tol, mm): where
+    the blade leaves a cone completely; None when none do."""
+    x, r = blade_points[:, 0], np.hypot(blade_points[:, 1], blade_points[:, 2])
+    d = (x - m["x_base"]) * np.sign(m["x_tip"] - m["x_base"])
+    on = (d >= -tol) & (d <= m["height"] + tol) & (np.abs(hub_model(m).radius(np.clip(d, 0.0, m["height"])) - r) <= tol)
+    return float(r[on].max()) if on.any() else None
 
 
 def _chain(strips, rel=1.0e-5):
@@ -350,16 +444,7 @@ def _chain(strips, rel=1.0e-5):
 
 def cylinder_cut(shape, r, x_lo, x_hi, n=1000):
     """The closed loop where the cylinder of radius r (mm, axis x) cuts the shape: (m, 3), mm."""
-    gp_Cylinder, gp_Ax3, gp_Pnt, gp_Dir = XL._occ("gp", "gp_Cylinder", "gp_Ax3", "gp_Pnt", "gp_Dir")
-    MakeFace = XL._occ("BRepBuilderAPI", "BRepBuilderAPI_MakeFace")
-    Section = XL._occ("BRepAlgoAPI", "BRepAlgoAPI_Section")
-    cyl = gp_Cylinder(gp_Ax3(gp_Pnt(float(x_lo), 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), float(r))
-    tool = MakeFace(cyl, 0.0, 2.0 * np.pi, 0.0, float(x_hi - x_lo)).Face()
-    algo = Section(shape, tool, False)
-    algo.ComputePCurveOn1(True)
-    algo.Approximation(True)
-    algo.Build()
-    edges = _edges(algo.Shape())
+    edges = CK.cylinder_section(shape, (float(x_lo), 0.0, 0.0), (1.0, 0.0, 0.0), float(r), float(x_hi - x_lo))
     if not edges:
         raise RuntimeError(f"no cut at r = {r:.4f} mm")
     return _chain([_polyline(e, n) for e in edges])
@@ -520,10 +605,12 @@ def cut_deviation(loop, r, blade, R_mm, x0, theta_ref, n=4001):
 # --------------------------------------------------------------------------
 
 def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x0=None, hub=None,
-            hub_height_mm=None, tip_pitch=None, ref_rr=0.7, axis="auto", blade_index=0, log=print):
+            hub_height_mm=None, tip_pitch=None, ref_rr=0.7, axis="auto", blade_index=0, log=print, measure=True):
     """Run the extraction (the module docstring): returns a dict with the component file's path, the
-    distributions table, the frame (the rotation applied to the file, the mirror, x0, theta_ref), the cuts
-    and the check of the rebuilt blade against them."""
+    distributions table, the frame (the rotation applied to the file, the mirror, x0, theta_ref), the cuts,
+    the check of the rebuilt blade against them and the hub (hub_rec, and measured: what measure_hub_faces
+    found, None without a measurement). The hub is measured when neither hub nor hub_height_mm is given and
+    measure is on."""
     t0 = time.time()
     out_dir = out_dir or os.path.join(HERE, "outputs", "blade")
     os.makedirs(out_dir, exist_ok=True)
@@ -561,8 +648,23 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
     R = 0.5 * float(diameter_mm) if diameter_mm else r_hi
     log(f"the blade from r {r_lo:.3f} to {r_hi:.3f} mm: R {R:.3f} mm" + (" (--diameter)" if diameter_mm else ""))
 
+    # the hub, measured (the model fitted to the faces of revolution); with a cone the root is where the blade
+    # leaves it completely: a cut below that is cut off by the cone
+    measured = measure_hub_faces(hub_faces) if measure and hub is None and hub_height_mm is None else None
+    r_start = r_lo
+    if measured is not None:
+        log(f"hub measured from {measured['faces']} faces of revolution: {hub_text(measured)}; the model within "
+            f"{measured['fit']:.3f} mm of them" + ("" if measured["fits"] else
+                                                   f" (more than {100 * HUB_FIT:g} % of its base radius: not taken)"))
+        if measured["fits"] and measured["shape"] == "cone":
+            top = footprint_top(ep, measured, max(0.05, 1e-5 * R))
+            if top is not None and top > r_lo:
+                r_start = top
+                log(f"the blade leaves the cone completely at r {r_start:.3f} mm (its footprint from r {r_lo:.3f}): "
+                    f"the root there")
+
     # the first cut: which end is upstream, which way the propeller turns
-    r_root, loop = end_cut(blade, r_lo, ROOT_IN * R, x_lo, x_hi)
+    r_root, loop = end_cut(blade, r_start, ROOT_IN * R, x_lo, x_hi)
     sec = section(loop, r_root)
     flipped = mirrored = False
     if not sec["le_upstream"]:                                   # the LE at the smaller x: turn the axis round
@@ -614,7 +716,7 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
             "f/c": np.array([s["f_c"] for s in secs]),
             "skew_deg": np.degrees(skew),
             "rake/D": rake / D}
-    root_r = float(r_lo / R)
+    root_r = float(r_start / R)
     root = {k: float(np.polyval(np.polyfit(rr[:3], v[:3], 2), root_r)) for k, v in cols.items()}
     tip = {k: float(np.polyval(np.polyfit(rr[-3:], v[-3:], 2), 1.0)) for k, v in cols.items()}
     if tip_pitch is not None:
@@ -646,6 +748,14 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
 
     # the hub
     a, b = _root_extent(secs[0], x0)
+    take = measured is not None and measured["fits"]
+    if take and measured["shape"] == "cone":
+        down = np.sign(measured["x_tip"] - measured["x_base"]) * (-1.0 if flipped else 1.0) < 0.0
+        if down:                                                     # the base upstream, the nose downstream
+            hub = (measured["base"], measured["top"], measured["height"], measured["x_base"])
+        else:
+            take = False
+            log("the measured cone's nose points upstream (the model's base is upstream): not taken")
     if hub is not None:
         base, top, height, x_base = (float(v) for v in hub)
         x_base = -x_base if flipped else x_base
@@ -654,6 +764,16 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
         from prop_hub import HubProfile
         hp = HubProfile(base, top, height, x0 - x_base)
         log(f"hub: {hp.describe('mm')} (the blade root from x {a:.1f} to {b:.1f} mm in the blade frame)")
+    elif take:                                                       # the measured cylinder, where it is
+        ends = sorted((-v if flipped else v) for v in (measured["x_base"], measured["x_tip"]))
+        hub_rec = {"hub_height_m": measured["height"] / 1000.0}
+        if abs(0.5 * (ends[0] + ends[1]) - x0) > 1e-3 * measured["height"]:
+            hub_rec["hub_x_m"] = (x0 - ends[1]) / 1000.0             # off the generator line: its upstream end
+        log(f"hub: the measured cylinder, {measured['height']:.1f} mm long, "
+            + ("centred on the generator line" if "hub_x_m" not in hub_rec else
+               f"from x {1000.0 * hub_rec['hub_x_m']:.1f} mm in the blade frame")
+            + f"; its radius {measured['base']:.2f} mm" + (f", the blade's root at {r_start:.2f} mm" if
+                                                          abs(measured["base"] - r_start) > 0.01 * r_start else ""))
     else:
         h = hub_height_mm if hub_height_mm else np.ceil(HUB_HEIGHT_FACTOR * max(abs(a), abs(b)) / 100.0) * 100.0
         hub_rec = {"hub_height_m": float(h) / 1000.0}
@@ -672,6 +792,9 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
              f"generator line x0 {x0:.4f} mm along the axis (the file's frame{', turned round' if flipped else ''}), "
              f"the root's reference point at theta {np.degrees(theta_ref):.6f} deg; c/D beyond r/R "
              f"{_taper_start()} is the measured chord over BladeSurface's tip taper"]
+    if take:
+        notes.append(f"the hub measured from the file: {hub_text(measured)}, in the file's frame along the axis; "
+                     f"the model within {measured['fit']:.3f} mm of its faces")
     vary = {n: BM.Vary(False) for n in BM.VARY_NAMES}
     params = BM.BladeParams(D / 1000.0, len(blades), root_r, os.path.basename(sec_path), rr_all,
                             {c: table[:, i + 1] for i, c in enumerate(BM.CURVES)}, os.path.join(out_dir, f"{case}.txt"),
@@ -703,6 +826,7 @@ def extract(path, case="blade", out_dir=None, stations_n=40, diameter_mm=None, x
     return {"component": comp_path, "table": table, "columns": ("r/R",) + tuple(cols), "rotation": m,
             "flipped": flipped, "mirrored": mirrored, "x0": x0, "theta_ref": theta_ref, "R_mm": R,
             "blades": len(blades), "cuts": loops, "sections": secs, "deviation": dev, "hub": hub_rec,
+            "measured": measured, "hub_taken": bool(take),
             "paths": {"component": comp_path, "section": sec_path, "section_tables": tables_path,
                       "cuts": os.path.join(out_dir, f"{case}_cuts.dat"), "check": plot_path}}
 
@@ -755,6 +879,8 @@ def main(argv=None):
                     help="a conic hub: base and top radii, base to tip, and the base plane's x in the file's "
                          "frame (mm)")
     ap.add_argument("--hub-height", type=float, default=None, help="a cylinder hub's length, mm")
+    ap.add_argument("--no-hub-measure", action="store_true",
+                    help="do not measure the file's hub: a cylinder of the root radius (--hub-height long)")
     ap.add_argument("--tip-pitch", type=float, default=None, help="P/D at r/R 1 (default: continued from the cuts)")
     ap.add_argument("--ref-rr", type=float, default=0.7, help="r/R of the component's section table (default 0.7)")
     ap.add_argument("--axis", choices=("auto", "x", "y", "z"), default="auto", help="the propeller's axis")
@@ -762,7 +888,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     case = args.case or os.path.splitext(os.path.basename(args.cad))[0]
     extract(args.cad, case, args.out, args.stations, args.diameter, args.x0, args.hub, args.hub_height,
-            args.tip_pitch, args.ref_rr, args.axis, args.blade)
+            args.tip_pitch, args.ref_rr, args.axis, args.blade, measure=not args.no_hub_measure)
 
 
 if __name__ == "__main__":

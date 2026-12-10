@@ -1600,14 +1600,83 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   of form, a set-up loaded, Reset in the File box), relations 137, workflow 27, rudder_modify 150, hull_modify
   17; the contract test passes (273, the two notes of before). In the Rudder folder: tool 87, relations 48,
   rudder_modify 150.
+- From CAD on the kernel, and the blade's hub measured from its file (10 Dec 2026; Eddie's note "From CAD to
+  design in XGeom Web: what it needs": seven kernel functions, the three extraction modules moved onto them,
+  five questions. Asked, the user chose: all of it now, installed; fins and wings stay table-only; the hub
+  measured from the file, the user confirming it).
+  - The kernel (`cad_kernel.py`, 55 functions): `plane_section(shape, origin, normal)` and
+    `cylinder_section(shape, origin, axis, radius, length)`, the edges of a cut (BRepAlgoAPI_Section,
+    approximated, p-curves on the shape; [] when it misses, RuntimeError('section failed')); `edge_range`,
+    `edge_values(edge, t)` (many parameters in one call), `face_range`, `face_values(face, u, v)`;
+    `edge_points(edge, n, spacing='parameter')`, 'length' evenly in arc length (GCPnts_QuasiUniformAbscissa,
+    evenly in the parameter when it fails). The 48 functions of 398a6c8 keep their parameters; edge_points has
+    one more, optional, at the end.
+  - `Rudder_geom_extraction.py`, `hull_extraction.py`, `blade_extraction.py` call only the kernel: no binding
+    import, no `_occ`, `_static` or `_topods` (`_cad_kernel_test.py` checks it). The rudder's: its binding
+    shim gone; a plane face's normal from three of its points (`plane_normal`); a section's curves are edges;
+    the extremes take the 400 samples of a curve in one call and the golden-section steps a point each;
+    `reframe_to_root_le` and `run()['trsf']` give (m, t), x to m x + t, in the place of a gp_Trsf;
+    `_plane_curves(lateral, origin, normal, what)`. It now imports without a binding (it raised ImportError),
+    so `_rudder_param_test.py` runs where there is no OCC. The hull's: its cuts, and SUBOFF's solid
+    (`revolve`) on interpolate, bspline_edge, wire, planar_face and revolve; xcad_loft no longer imported.
+  - Outputs the same to the last digit, with both bindings (cadquery-ocp, and pythonocc as the cloud's
+    stand-in over it): From CAD of the wind-tunnel rudder's STEP (19 files) and the extraction of its IGES
+    (16), SUBOFF's solid and its stations, From CAD of the sample hull's CAD and of the MSc blade's, and the
+    numbers each returns.
+  - The hub measured (`blade_extraction`): a file's faces of revolution about the axis are found by their
+    surface too (`revolved_face`: its lines of one parameter circles about x), which is_revolved's bins missed
+    on a steep cone: a six-blade propeller fused with its conic hub came out as one blade with the cone among
+    its faces, and the extraction stopped ("the root section's leading edge could not be placed upstream and
+    turning"); now 6 blades and the hub. `measure_hub_faces` fits
+    prop_hub's model to them, a cylinder, or the cone with its rounded nose (the base radius and the height
+    from the faces, the top radius by least squares), taken within `HUB_FIT` (0.5 %) of the base radius and,
+    for a cone, with its base upstream. On a cone the root is where the blade leaves it completely (the
+    footprint's outermost point): a cut below is cut off by the cone. The log, the component's notes and From
+    CAD's status line say what was measured, to be checked in the Blade and hub box; `measure_hub(path)` gives
+    it before an extraction (the web app's form); `extract(measure=False)`, `--no-hub-measure`: as before. A
+    file without a hub: as before. The six-blade propeller: the model on the hub's faces to 1e-6 mm, the blade
+    rebuilt within 1.2 mm of the cuts; the MSc blade on a cone hub: 126, 63 and 625 mm, the root at 108.27 mm
+    where the design's footprint ends at 108.26; the DRDC sector: the cylinder, 126 mm and 625 mm, written off
+    the extraction's generator line by its 1.26 mm (hub_x_m).
+  - From CAD's rudder cut: 200 mm, or the top of the LE on a rudder whose LE ends more than 1e-6 mm below it
+    (`Rudder_geom_extraction.run(cut_height=None)`; a rudder under 200 mm was refused, "cut height 200 outside
+    span"). The wind-tunnel rudder's outputs are unchanged.
+  - Round trips on the public samples (Eddie's question 4; each sample's CAD, then From CAD): the MSc blade's
+    distributions below r/R 0.9 within pitch 0.62 %, chord 0.43 %, thickness 0.19 %, camber 0.87 % and skew
+    0.16 % of their ranges, the rake within 2.7e-4 D; the set-up's fitted curves within 1.1 % (chord); R 699.16
+    for 700 mm (the tip's closure), the rebuilt blade within 0.71 mm of the cuts. The sample hull: its CAD's
+    volume 5.9e-7 off its design's; after the stations and the CST fit the volume 1.4e-4 off, the radius within
+    0.91 mm (0.36 % of r*), the length 0.01 mm (the parts' lengths differ: From CAD takes the middle body from
+    the sectional areas and sets the cap to 0). The sample rudder (stood on y): the LE within 1.5e-8 mm, the
+    chord within 0.021 mm (the closed TE), t/c 2e-5; the original's laws within 0.32 % of their ranges, the
+    planar set-up of the extraction the sample's within 0.021 mm. From CAD writes only into its folder (the
+    rudder's extraction in `<case>_extraction` there), each set-up naming its files relative to itself.
+  - The Rudder folder's `cad_kernel.py`, `Rudder_geom_extraction.py`, `xgeom_from_cad.py` and
+    `_cad_kernel_test.py` are these files.
+  For the web app: additive. Six kernel functions and edge_points' `spacing` for the browser's kernel; the
+  contract test accepts an optional parameter added at the end of a kernel function (a note, as for a new one),
+  checks K1 to K7 where OCC is, and that xgeom_from_cad and the three extraction modules import with no binding
+  (285 checks with OCC). `Rudder_geom_extraction`'s (m, t), `_plane_curves`' point and normal and its
+  edges, `blade_extraction.extract`'s `measure` (and `measured`, `hub_taken` in its result) and
+  `measure_hub` are new or changed for From CAD's callers; a propeller file with a hub now gets its own hub.
+  No file key changed.
+  Tests (cloud, cadquery-ocp; the GUI tests with --gui, the blade's with --cad): cad_kernel 32, contract 285,
+  rudder_param 54, hull 15, hull_modify 17, xgeom_hull 71, tool 88, blade 115 (test_hub_measure new; the DRDC
+  sector's and the cone sector's hubs in test_cad), wing 86 (test_from_cad_round_trip new: the planar rudder
+  stood on y, through From CAD), files 61, relations 137, workflow 27, rudder_modify 150, tip_cap 44, airfoils
+  15: all passed. One wing run, beside other suites, ended in a segmentation fault in the blended wing body's
+  CAD thread after 84 checks; on its own it passed, as did the code before this change. The Rudder folder:
+  cad_kernel 32, rudder_param 54, tool 87, relations 48, rudder_modify 150, tip_cap 44. On the user's machine
+  (no OCC; the long ones in parts): contract 278 (the four From CAD imports among them), cad_kernel 1 (the
+  seam), rudder_param 54, blade 92, wing 67, hull 12, hull_modify 14, xgeom_hull 43, files 42, tool 41; the
+  Rudder folder cad_kernel 1, rudder_param 54, tool 3.
 
 ## Next steps
 
 - The CAD kernel (cad_kernel.py): Eddie's three steps are done (xcad_loft; X_CAD_new and prop_hub; vehicle_cad,
-  wing_modify and hull_modify). Left on the binding helpers: the extraction modules (Rudder_geom_extraction,
-  blade_extraction, hull_extraction: From CAD), if From CAD has to run in the browser; bb2's scripts and the
-  tests that import OCC themselves, when it suits. `_cad_compare.py` before and after each, and
-  `_cad_kernel_test.MOVED` grows with them.
+  wing_modify and hull_modify), and the extraction modules (From CAD, 10 Dec 2026). Left on the binding
+  helpers: bb2's scripts and the tests that import OCC themselves, when it suits. `_cad_compare.py` before and
+  after each, and `_cad_kernel_test.MOVED` grows with them.
 - Wings and fins: the tips (next; user, 8 Oct 2026), then a check on the user's machine of the wing, the fin and
   the vehicle with them (pythonocc-core).
 - Vehicle: the placement is not loaded back yet (the set-up JSON records it); the blended wing body

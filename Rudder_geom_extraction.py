@@ -56,96 +56,33 @@ The exported 2D airfoil is that frame with the span coordinate dropped:
     y_af = z
 i.e. the section seen looking up the span from the root.
 
-Requires pythonocc-core (`OCC.Core`); transparently falls back to
-cadquery-ocp (`OCP`) if that is what is installed.
+The CAD is read, cut and sampled through cad_kernel.py (10 Dec 2026, Eddie's
+request: From CAD in the browser), which needs pythonocc-core (`OCC.Core`) or
+cadquery-ocp (`OCP`) on the desktop; this module imports no binding itself, so
+its sections, fits and writers run without one.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 from dataclasses import dataclass
 
 import numpy as np
 
-# Rotation helpers from the X_geom repo, and the tip-cap model; they sit next to
-# this script.
+# Rotation helpers from the X_geom repo, the tip-cap model and the CAD kernel;
+# they sit next to this script.
 try:
     from rot_axis import rot_axis                            # Rodrigues rotation matrix
     from skew_symmetric_matrix import skew_symmetric_matrix  # [v]x, the cross-product matrix
     import tip_cap                                           # Step 7, the cap model
+    import cad_kernel as CK                                  # the CAD: read, cut, sample
 except ImportError as _exc:                                  # pragma: no cover
     raise ImportError(
-        "Rudder_geom_extraction.py needs rot_axis.py, skew_symmetric_matrix.py "
-        "and tip_cap.py (from the X_geom repo) in the same folder"
+        "Rudder_geom_extraction.py needs rot_axis.py, skew_symmetric_matrix.py, "
+        "tip_cap.py and cad_kernel.py (from the X_geom repo) in the same folder"
     ) from _exc
-
-# --------------------------------------------------------------------------- #
-# OCCT binding shim: pythonocc-core (OCC.Core) or cadquery-ocp (OCP)
-# --------------------------------------------------------------------------- #
-_PKG = None
-for _cand in ("OCC.Core", "OCP"):
-    try:
-        importlib.import_module(_cand + ".gp")
-        _PKG = _cand
-        break
-    except ImportError:
-        continue
-if _PKG is None:
-    raise ImportError(
-        "No OCCT Python binding found. Install pythonocc-core "
-        "(conda install -c conda-forge pythonocc-core) or cadquery-ocp."
-    )
-
-
-def _occ(module: str, *names):
-    """Import `names` from the OCCT sub-module, whichever binding is present."""
-    mod = importlib.import_module(f"{_PKG}.{module}")
-    objs = tuple(getattr(mod, n) for n in names)
-    return objs[0] if len(objs) == 1 else objs
-
-
-def _static(owner, name):
-    """OCP exposes static methods as `Name_s`, pythonocc as `Name`."""
-    for cand in (name, name + "_s"):
-        if hasattr(owner, cand):
-            return getattr(owner, cand)
-    raise AttributeError(f"{owner!r} has no static method {name!r}")
-
-
-gp_Pnt, gp_Dir, gp_Pln, gp_Vec, gp_Trsf, gp_Ax1 = _occ(
-    "gp", "gp_Pnt", "gp_Dir", "gp_Pln", "gp_Vec", "gp_Trsf", "gp_Ax1"
-)
-STEPControl_Reader = _occ("STEPControl", "STEPControl_Reader")
-IGESControl_Reader = _occ("IGESControl", "IGESControl_Reader")
-Bnd_Box = _occ("Bnd", "Bnd_Box")
-TopExp_Explorer = _occ("TopExp", "TopExp_Explorer")
-TopAbs_FACE, TopAbs_EDGE = _occ("TopAbs", "TopAbs_FACE", "TopAbs_EDGE")
-TopoDS_Compound = _occ("TopoDS", "TopoDS_Compound")
-BRep_Builder = _occ("BRep", "BRep_Builder")
-BRepAdaptor_Curve, BRepAdaptor_Surface = _occ(
-    "BRepAdaptor", "BRepAdaptor_Curve", "BRepAdaptor_Surface"
-)
-GeomAbs_Plane = _occ("GeomAbs", "GeomAbs_Plane")
-BRepAlgoAPI_Section = _occ("BRepAlgoAPI", "BRepAlgoAPI_Section")
-BRepBuilderAPI_Transform = _occ("BRepBuilderAPI", "BRepBuilderAPI_Transform")
-GCPnts_QuasiUniformAbscissa = _occ("GCPnts", "GCPnts_QuasiUniformAbscissa")
-
-# static helpers whose spelling differs between bindings
-_bnd_mod = importlib.import_module(f"{_PKG}.BRepBndLib")
-_bnd_owner = getattr(_bnd_mod, "brepbndlib", None) or getattr(_bnd_mod, "BRepBndLib")
-_bnd_add = _static(_bnd_owner, "Add")
-try:
-    _bnd_add_optimal = _static(_bnd_owner, "AddOptimal")
-except AttributeError:                                       # pragma: no cover
-    _bnd_add_optimal = None
-
-_tds_mod = importlib.import_module(f"{_PKG}.TopoDS")
-_tds_owner = getattr(_tds_mod, "topods", None) or getattr(_tds_mod, "TopoDS")
-_as_face = _static(_tds_owner, "Face")
-_as_edge = _static(_tds_owner, "Edge")
 
 # --------------------------------------------------------------------------- #
 # Defaults
@@ -159,7 +96,7 @@ THICK_AXIS = 2   # Z
 LE_SIGN = -1
 TE_SIGN = +1
 
-_SPAN_DIR = [gp_Dir(1, 0, 0), gp_Dir(0, 1, 0), gp_Dir(0, 0, 1)][SPAN_AXIS]
+_SPAN_DIR = np.eye(3)[SPAN_AXIS]                     # the span axis' unit vector
 
 # The tip section is tilted about the thickness axis: its plane still contains
 # the thickness direction, but it climbs from the top of the LE to the top of
@@ -181,21 +118,21 @@ _DENSE_PER_EDGE = 800     # polyline density used before resampling
 # Step 1 - import the CAD
 # --------------------------------------------------------------------------- #
 def load_cad(path: str):
-    """Read a STEP (.stp/.step) or IGES (.igs/.iges) file into a TopoDS_Shape."""
+    """Read a STEP (.stp/.step) or IGES (.igs/.iges) file into a shape (cad_kernel's)."""
     ext = os.path.splitext(path)[1].lower()
     if ext in (".stp", ".step"):
-        reader = STEPControl_Reader()
+        read = CK.read_step
     elif ext in (".igs", ".iges"):
-        reader = IGESControl_Reader()
+        read = CK.read_iges
     else:
         raise ValueError(f"Unsupported CAD format: {ext}")
 
-    if int(reader.ReadFile(path)) != 1:          # 1 == IFSelect_RetDone
-        raise IOError(f"Could not read CAD file: {path}")
-    reader.TransferRoots()
-    shape = reader.OneShape()
-    if shape.IsNull():
-        raise IOError(f"CAD file produced a null shape: {path}")
+    try:
+        shape = read(path)
+    except RuntimeError:
+        raise IOError(f"Could not read CAD file: {path}") from None
+    if not CK.shapes(shape, "FACE"):
+        raise IOError(f"CAD file produced a shape with no faces: {path}")
     return shape
 
 
@@ -209,15 +146,8 @@ def bounding_box(shape):
     before the tip trims it, so `Add` reports a top of 218.07 mm for a part
     that ends at 211.36 mm. `AddOptimal` bounds the trimmed geometry itself.
     """
-    box = Bnd_Box()
-    if _bnd_add_optimal is not None:
-        _bnd_add_optimal(shape, box, False, False)
-    else:                                                    # pragma: no cover
-        _bnd_add(shape, box, False)
-    box.SetGap(0.0)
-    lo, hi = box.CornerMin(), box.CornerMax()
-    return (np.array([lo.X(), lo.Y(), lo.Z()]),
-            np.array([hi.X(), hi.Y(), hi.Z()]))
+    lo, hi = CK.bounding_box(shape)                          # AddOptimal, on the surfaces
+    return np.array(lo), np.array(hi)
 
 
 # --------------------------------------------------------------------------- #
@@ -236,27 +166,26 @@ def lateral_faces(shape, cap_tol: float = 1.0e-6):
     it is caught whether the exporter wrote it as an analytic plane (STEP)
     or as a flat B-spline patch (IGES).
     """
-    builder = BRep_Builder()
-    comp = TopoDS_Compound()
-    builder.MakeCompound(comp)
-
-    caps = []
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        face = _as_face(exp.Current())
+    kept, caps = [], []
+    for face in CK.shapes(shape, "FACE"):
         lo, hi = bounding_box(face)
         is_cap = (hi[SPAN_AXIS] - lo[SPAN_AXIS]) <= cap_tol
-        if not is_cap:                       # analytic-plane fallback
-            surf = BRepAdaptor_Surface(face)
-            if surf.GetType() == GeomAbs_Plane:
-                normal = surf.Plane().Axis().Direction()
-                is_cap = abs(normal.Dot(_SPAN_DIR)) > 0.999
+        if not is_cap and CK.surface_kind(face) == "plane":      # analytic-plane fallback
+            is_cap = abs(float(plane_normal(face) @ _SPAN_DIR)) > 0.999
         if is_cap:
             caps.append(0.5 * (lo[SPAN_AXIS] + hi[SPAN_AXIS]))
         else:
-            builder.Add(comp, face)
-        exp.Next()
-    return comp, caps
+            kept.append(face)
+    return CK.compound(kept), caps
+
+
+def plane_normal(face) -> np.ndarray:
+    """The unit normal (either way round) of a plane face: from three of its points (cad_kernel.face_values at
+    three corners of its parameter range)."""
+    u0, u1, v0, v1 = CK.face_range(face)
+    p = CK.face_values(face, [u0, u1, u0], [v0, v0, v1])
+    n = np.cross(p[1] - p[0], p[2] - p[0])
+    return n / np.linalg.norm(n)
 
 
 def root_height(shape) -> float:
@@ -267,38 +196,22 @@ def root_height(shape) -> float:
     return float(bounding_box(shape)[0][SPAN_AXIS])
 
 
-def _curve_polyline(curve, n_pts: int) -> np.ndarray:
-    """Sample one curve into an (n, 3) polyline, uniform in arc length."""
-    try:
-        distrib = GCPnts_QuasiUniformAbscissa(curve, n_pts)
-        params = [distrib.Parameter(i) for i in range(1, distrib.NbPoints() + 1)]
-    except Exception:                                    # pragma: no cover
-        params = np.linspace(curve.FirstParameter(), curve.LastParameter(), n_pts)
-    pts = np.empty((len(params), 3))
-    for i, u in enumerate(params):
-        p = curve.Value(u)
-        pts[i] = (p.X(), p.Y(), p.Z())
-    return pts
+def _curve_polyline(edge, n_pts: int) -> np.ndarray:
+    """Sample one curve (an edge of a section) into an (n, 3) polyline, uniform in arc length."""
+    return CK.edge_points(edge, int(n_pts), spacing="length")
 
 
 def _edge_polyline(edge, n_pts: int) -> np.ndarray:
-    return _curve_polyline(BRepAdaptor_Curve(edge), n_pts)
+    return _curve_polyline(edge, n_pts)
 
 
-def _plane_curves(lateral, plane, what: str):
-    """The curves of one planar cut through the lateral faces."""
-    algo = BRepAlgoAPI_Section(lateral, plane, False)
-    algo.ComputePCurveOn1(True)
-    algo.Approximation(True)
-    algo.Build()
-    if not algo.IsDone():
-        raise RuntimeError(f"Section {what} failed")
-
-    curves = []
-    exp = TopExp_Explorer(algo.Shape(), TopAbs_EDGE)
-    while exp.More():
-        curves.append(BRepAdaptor_Curve(_as_edge(exp.Current())))
-        exp.Next()
+def _plane_curves(lateral, origin, normal, what: str):
+    """The curves (edges) of one planar cut through the lateral faces: the plane through the point `origin`
+    with the unit `normal`."""
+    try:
+        curves = CK.plane_section(lateral, origin, normal)
+    except RuntimeError:
+        raise RuntimeError(f"Section {what} failed") from None
     if not curves:
         raise RuntimeError(f"Section {what} is empty - outside the part?")
     return curves
@@ -311,15 +224,14 @@ def section_curves(lateral, y: float):
     Returns the section's curves. Everything else about a station (outline,
     LE, TE) is derived from this one result, so a station costs one cut.
     """
-    plane = gp_Pln(gp_Pnt(*[0.0 if i != SPAN_AXIS else y for i in range(3)]), _SPAN_DIR)
-    return _plane_curves(lateral, plane, f"at y = {y}")
+    origin = [0.0 if i != SPAN_AXIS else float(y) for i in range(3)]
+    return _plane_curves(lateral, origin, _SPAN_DIR, f"at y = {y}")
 
 
 def tilted_section_curves(lateral, point: np.ndarray, normal: np.ndarray):
     """One planar cut through `point` with unit `normal`, for the tilted section."""
-    plane = gp_Pln(gp_Pnt(*[float(v) for v in point]),
-                   gp_Dir(*[float(v) for v in normal]))
-    return _plane_curves(lateral, plane, f"through {np.round(point, 6).tolist()}")
+    return _plane_curves(lateral, [float(v) for v in point], [float(v) for v in normal],
+                         f"through {np.round(point, 6).tolist()}")
 
 
 def section_polyline(lateral, y: float, dense: int = _DENSE_PER_EDGE) -> np.ndarray:
@@ -374,21 +286,21 @@ def _extreme_on_curves(curves, sign: int, direction=None) -> np.ndarray:
     global X. A tilted section passes its own chord direction instead.
     """
     e = None if direction is None else np.asarray(direction, float) / np.linalg.norm(direction)
+
+    def measure(p):                                          # the chordwise coordinate of points (n, 3)
+        if e is None:
+            return sign * p[:, CHORD_AXIS]
+        return sign * (e[0] * p[:, 0] + e[1] * p[:, 1] + e[2] * p[:, 2])
+
     best_val, best_pnt = -np.inf, None
     for curve in curves:
-        u0, u1 = curve.FirstParameter(), curve.LastParameter()
+        u0, u1 = CK.edge_range(curve)
 
-        if e is None:
-            def f(u):
-                p = curve.Value(u)
-                return sign * [p.X(), p.Y(), p.Z()][CHORD_AXIS]
-        else:
-            def f(u):
-                p = curve.Value(u)
-                return sign * (e[0] * p.X() + e[1] * p.Y() + e[2] * p.Z())
+        def f(u, curve=curve):
+            return float(measure(CK.edge_values(curve, [u]))[0])
 
         us = np.linspace(u0, u1, 400)
-        vals = np.array([f(u) for u in us])
+        vals = measure(CK.edge_values(curve, us))           # the bracket: one call for the 400 samples
         k = int(np.argmax(vals))
         a, b = us[max(k - 1, 0)], us[min(k + 1, len(us) - 1)]
 
@@ -409,8 +321,7 @@ def _extreme_on_curves(curves, sign: int, direction=None) -> np.ndarray:
         u = 0.5 * (a + b)
         if f(u) > best_val:
             best_val = f(u)
-            p = curve.Value(u)
-            best_pnt = np.array([p.X(), p.Y(), p.Z()])
+            best_pnt = CK.edge_values(curve, [u])[0]
 
     if best_pnt is None:
         raise RuntimeError("No section geometry to take an extremum on")
@@ -480,14 +391,12 @@ def _edge_top(shape, lateral, span: float, point_at, names, n_probe: int = 10):
     tol = max(1.0e-7, 1.0e-6 * span)
 
     best = None
-    exp = TopExp_Explorer(shape, TopAbs_EDGE)
-    while exp.More():
-        poly = _edge_polyline(_as_edge(exp.Current()), 200)
+    for edge in CK.shapes(shape, "EDGE"):
+        poly = _edge_polyline(edge, 200)
         if any(_point_to_polyline(q, poly) < tol for q in pts):
             top = poly[int(np.argmax(poly[:, SPAN_AXIS]))]
             if best is None or top[SPAN_AXIS] > best[SPAN_AXIS]:
                 best = top.copy()
-        exp.Next()
     if best is not None:
         return best, f"top of the b-rep {names[0]} curve"
 
@@ -538,9 +447,7 @@ def leading_edge_top(shape, lateral, span: float, n_probe: int = 10):
 # Step 2 - move the origin to the root leading edge
 # --------------------------------------------------------------------------- #
 def translate_shape(shape, vec: np.ndarray):
-    trsf = gp_Trsf()
-    trsf.SetTranslation(gp_Vec(float(vec[0]), float(vec[1]), float(vec[2])))
-    return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+    return CK.transformed(shape, np.eye(3), np.asarray(vec, dtype=float))
 
 
 def reframe_to_root_le(shape):
@@ -553,7 +460,9 @@ def reframe_to_root_le(shape):
     a rotation, not a mirror, so the frame stays right-handed; mirroring would
     give the same tidy numbers while inverting every normal downstream.
 
-    Returns (new_shape, trsf, original_root_le_point, rotated).
+    Returns (new_shape, (m, t), original_root_le_point, rotated): the shape
+    moved by x -> m x + t (cad_kernel.transformed; it was a gp_Trsf until
+    10 Dec 2026).
     """
     lateral, _ = lateral_faces(shape)
     y_root = root_height(shape)
@@ -563,14 +472,13 @@ def reframe_to_root_le(shape):
     rotated = le_end_is_chordwise_max(outline)
     le = _extreme_on_curves(curves, +1 if rotated else -1)
 
-    trsf = gp_Trsf()
-    trsf.SetTranslation(gp_Vec(*(-le)))
-    if rotated:
-        spin = gp_Trsf()
-        spin.SetRotation(gp_Ax1(gp_Pnt(*le), _SPAN_DIR), np.pi)
-        trsf = trsf.Multiplied(spin)          # spin first, then translate
+    m = np.eye(3)
+    if rotated:                               # half a turn about the span axis through le, then the translation
+        k = np.cross(np.eye(3), _SPAN_DIR)    # [axis]x; the rotation as gp_Mat.SetRotation builds it
+        m = np.eye(3) + np.sin(np.pi) * k + (1.0 - np.cos(np.pi)) * (k @ k)
+    t = -m @ le                                # x -> m (x - le)
 
-    return BRepBuilderAPI_Transform(shape, trsf, True).Shape(), trsf, le, rotated
+    return CK.transformed(shape, m, t), (m, t), le, rotated
 
 
 # --------------------------------------------------------------------------- #
@@ -1884,6 +1792,8 @@ def run(cad_path: str, cut_height: float = DEFAULT_CUT_HEIGHT, num_pts: int = DE
     `cut_height` is Z_opt, the height below which the rudder's shape is to
     be optimised (rudder_modify.py); the horizontal section there is written
     as section_cut_y*, with a warning when it lies above the top of the LE.
+    None (From CAD's, 10 Dec 2026): DEFAULT_CUT_HEIGHT, or the top of the LE
+    on a rudder whose LE ends more than 1e-6 mm below it.
     Files that depend on a height carry it in their names: y0 for the root,
     y80 for a cut at 80 mm, y0_y80 for a stack from the root to 80 mm (the
     tilted tip section counts at the height of its LE).
@@ -1897,13 +1807,17 @@ def run(cad_path: str, cut_height: float = DEFAULT_CUT_HEIGHT, num_pts: int = DE
 
     lo, hi = bounding_box(shape)
     span = hi[SPAN_AXIS] - lo[SPAN_AXIS]
-    if not (0.0 <= cut_height <= span):
+    if cut_height is not None and not (0.0 <= cut_height <= span):
         raise ValueError(f"cut height {cut_height} outside span 0 .. {span:.4f}")
 
     # always locate the top of the LE, even when the stack is asked to stop
     # lower, so the report and the file headers can say where it actually is
     le_top, how = leading_edge_top_point(shape, lateral, span)
     y_le_top = float(le_top[SPAN_AXIS])
+    if cut_height is None:                   # the default height, or the top of the LE when that is lower
+        cut_height = float(DEFAULT_CUT_HEIGHT)
+        if cut_height > y_le_top + 1.0e-6:   # (a LE ending at 200 mm, found within 1e-6, keeps 200)
+            cut_height = y_le_top
     if y_top is None:
         y_top = y_le_top
     elif y_top > y_le_top + 1.0e-6:

@@ -47,8 +47,9 @@ Outputs (outputs/hull/ by default):
     python hull_extraction.py hull.step       a hull's CAD (STEP or IGES)
         --stations N (default 401 for SUBOFF, 201 for a CAD), --case NAME, --out DIR
 
-The CAD parts need pythonocc-core (OCC.Core) or cadquery-ocp (OCP); the cuts
-use Rudder_geom_extraction's section code.
+The CAD parts need pythonocc-core (OCC.Core) or cadquery-ocp (OCP), through
+cad_kernel.py (10 Dec 2026: this module calls no binding itself); the cuts use
+Rudder_geom_extraction's section code.
 """
 
 from __future__ import annotations
@@ -60,8 +61,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-import cad_kernel as CK                                 # the CAD kernel (solid_properties, is_valid)
-import xcad_loft as XL                                  # the OCC binding shim, STEP files
+import cad_kernel as CK                                 # the CAD kernel: every CAD call of this module
 
 OUT_DIR = os.path.join("outputs", "hull")
 CAD_SCALE = 1000.0                                      # mm per m: the CAD is in mm
@@ -221,15 +221,13 @@ def stations_from_cad(shape, n=201, inset=1.0e-6, loop_points=2000, source=""):
     spacing between the ends of its bounding box, the end cuts inset L inside;
     each section one closed loop of about loop_points points."""
     RGE = _rge()
-    gp_Pnt, gp_Dir, gp_Pln = XL._occ("gp", "gp_Pnt", "gp_Dir", "gp_Pln")
     lo, hi = RGE.bounding_box(shape)
     length = hi[0] - lo[0]
     t = np.clip(0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, int(n)))), inset, 1.0 - inset)
     xs = lo[0] + length * t
     loops = []
     for x in xs:
-        curves = RGE._plane_curves(shape, gp_Pln(gp_Pnt(float(x), 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)),
-                                   f"at x = {x:.6f} mm")
+        curves = RGE._plane_curves(shape, (float(x), 0.0, 0.0), (1.0, 0.0, 0.0), f"at x = {x:.6f} mm")
         per = max(16, int(loop_points) // len(curves))
         loops.append(RGE._chain([RGE._curve_polyline(c, per) for c in curves])[:, 1:] / CAD_SCALE)
     return Stations.from_loops((xs - lo[0]) / CAD_SCALE, loops, length / CAD_SCALE, source)
@@ -242,38 +240,27 @@ def revolve(segments, tangents):
     at the two ends of each (suboff.profile gives both). Each segment is one
     edge, a cubic B-spline through its points with those end tangents (two
     points: a line), and so one face of the solid. The solid is in mm."""
-    gp_Pnt, gp_Dir, gp_Vec, gp_Ax1 = XL._occ("gp", "gp_Pnt", "gp_Dir", "gp_Vec", "gp_Ax1")
-    TColgp_HArray1OfPnt = XL._occ("TColgp", "TColgp_HArray1OfPnt")
-    GeomAPI_Interpolate = XL._occ("GeomAPI", "GeomAPI_Interpolate")
-    MakeEdge, MakeWire, MakeFace = XL._occ("BRepBuilderAPI", "BRepBuilderAPI_MakeEdge", "BRepBuilderAPI_MakeWire",
-                                           "BRepBuilderAPI_MakeFace")
-    MakeRevol = XL._occ("BRepPrimAPI", "BRepPrimAPI_MakeRevol")
-
     def pnt(p):
-        return gp_Pnt(float(p[0]) * CAD_SCALE, 0.0, float(p[1]) * CAD_SCALE)
+        return (float(p[0]) * CAD_SCALE, 0.0, float(p[1]) * CAD_SCALE)
 
     def vec(t):
         t = np.asarray(t, dtype=float) / np.hypot(*t)
-        return gp_Vec(float(t[0]), 0.0, float(t[1]))
+        return (float(t[0]), 0.0, float(t[1]))
 
-    wire = MakeWire()
+    edges = []
     for pts, (t0, t1) in zip(segments, tangents):
         pts = np.asarray(pts, dtype=float)
         if len(pts) == 2:
-            wire.Add(MakeEdge(pnt(pts[0]), pnt(pts[1])).Edge())
+            edges.append(CK.line_edge(pnt(pts[0]), pnt(pts[1])))
             continue
-        arr = TColgp_HArray1OfPnt(1, len(pts))
-        for i, p in enumerate(pts):
-            arr.SetValue(i + 1, pnt(p))
-        it = GeomAPI_Interpolate(arr, False, 1.0e-9)
-        it.Load(vec(t0), vec(t1), False)             # unit tangents: the parameter is the chord length
-        it.Perform()
-        if not it.IsDone():
-            raise RuntimeError("the B-spline through a profile segment failed")
-        wire.Add(MakeEdge(it.Curve()).Edge())
-    wire.Add(MakeEdge(pnt(segments[-1][-1]), pnt(segments[0][0])).Edge())      # back along the axis
-    face = MakeFace(wire.Wire(), True).Face()
-    return MakeRevol(face, gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), 2.0 * math.pi).Shape()
+        try:                                         # unit tangents: the parameter is the chord length
+            poles, _, knots, degree = CK.interpolate([pnt(p) for p in pts], vec(t0), vec(t1), 1.0e-9)
+        except RuntimeError:
+            raise RuntimeError("the B-spline through a profile segment failed") from None
+        edges.append(CK.bspline_edge(poles, knots, degree))
+    edges.append(CK.line_edge(pnt(segments[-1][-1]), pnt(segments[0][0])))     # back along the axis
+    face = CK.planar_face(CK.wire(edges))
+    return CK.revolve(face, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 2.0 * math.pi)
 
 
 def is_valid(shape):
@@ -369,10 +356,10 @@ def run_suboff(out_dir=OUT_DIR, n=401, cad=True, plot=True, case="suboff"):
     if plot:
         files.append(plot_check(os.path.join(out_dir, f"{case}_check.png"), st, hs, title, suboff.JOINS))
     note = "no STEP (no OCC binding)" if cad else "no STEP"
-    if cad and XL.occ_available():
+    if cad and CK.available():
         solid = revolve(*suboff.profile())
         vol, area, c = solid_properties(solid)
-        files.append(XL.write_step(solid, os.path.join(out_dir, f"{case}.step")))
+        files.append(CK.write_step(solid, os.path.join(out_dir, f"{case}.step")))
         note = (f"STEP: valid {is_valid(solid)}, volume {vol:.8f} m^3 ({vol / hs['volume'] - 1:+.1e}), "
                 f"wetted surface {area:.7f} m^2 ({area / hs['wetted_surface'] - 1:+.1e}), "
                 f"LCB {c[0]:.7f} m ({(c[0] - hs['lcb']) * 1e6:+.2f} um)")

@@ -808,6 +808,38 @@ def test_gui(tmp):
         os.chdir(cwd)
 
 
+def test_from_cad_round_trip(tmp):
+    print("\nFrom CAD of a rudder's own CAD: the sample planar rudder at half its size, stood on y (10 Dec 2026)")
+    import cad_kernel as CK
+    if not CK.available():
+        print("       skipped: no pythonocc-core or cadquery-ocp")
+        return
+    import xgeom_from_cad as FC
+    ld = WM.load_component(os.path.join(HERE, "rudder.txt"))
+    d = ld.design.copy()
+    d.span = 0.5 * ld.design.span                              # 100 mm: below From CAD's 200 mm cut
+    for c in ("chord", "sweep"):
+        d.curves[c] = d.curves[c].scaled(0.5)
+    case = WM.write_case(tmp, "half_rudder", d, ld.params, cad=False, plot=False, geometry="rudder")
+    WM.write_cad(tmp, "half_rudder", case["paths"]["xcad_m.dat"])
+    up = CK.transformed(CK.read_step(os.path.join(tmp, "half_rudder.step")),
+                        np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]), np.zeros(3))  # span z to y
+    CK.write_step(up, os.path.join(tmp, "half_rudder_y.step"))
+    res = FC.from_cad("rudder", os.path.join(tmp, "half_rudder_y.step"), os.path.join(tmp, "fc"), "half",
+                      progress=lambda text: None, num_sec=40)
+    cp = np.loadtxt(os.path.join(res["file"], "corner_points.dat"))        # LE and TE per station, mm
+    eta = cp[:, 1] / d.span
+    le, chord = np.abs(cp[:, 0] - d.at("sweep", eta)).max(), np.abs(cp[:, 3] - cp[:, 0] - d.at("chord", eta)).max()
+    cut = [n for n in os.listdir(res["file"]) if n.startswith("section_cut_y")]
+    print(f"       {len(cp)} stations; the LE line within {le:.1e} mm, the chord within {chord:.3f} mm; the law fits "
+          + ", ".join(res["report"][:-1]))
+    check("a 100 mm rudder: From CAD's cut at the top of its LE (not at 200 mm, above it), the LE and the chord as "
+          "the model's (the closed TE's 0.02 mm), the original's laws within 0.5 % of their ranges",
+          [cut == ["section_cut_y100_raw_mm.dat", "section_cut_y100_selig.dat"] or sorted(cut) == sorted(
+              ["section_cut_y100_raw_mm.dat", "section_cut_y100_selig.dat"]), le < 1e-6, chord < 0.05,
+           max(v[1] for v in res["forms"].values()) < 0.005], [1, 1, 1, 1], 0)
+
+
 def test_bwb(tmp):
     print("\nthe blended wing body (kind bwb: the sample glider, every curve flat at the centre line)")
     import re
@@ -1083,6 +1115,7 @@ def main():
             test_cap(tmp)
             test_tilt(tmp)
             test_planar_original(tmp)
+            test_from_cad_round_trip(tmp)
             test_bwb(tmp)
             test_vehicle()
             test_vehicle_cad(tmp)

@@ -54,7 +54,7 @@ Vehicle tab. Each component is an adapter class that the window drives through t
 
 | Module | What it does | Where | Tests |
 | --- | --- | --- | --- |
-| `cad_kernel.py` | The CAD kernel (27 Nov 2026, Eddie's request): the one module that calls OpenCascade, pythonocc-core or cadquery-ocp. Plain data in (points, pole grids, knots, numbers, paths), shapes out as opaque handles: edges (straight, arcs, B-spline), a curve through points, wires, faces (planar, on a cylinder), B-spline surfaces (rational too) and their faces, lofts, sewing (a shell, or a solid), compounds, box, cylinder, revolve, prism, moves and mirror images, a solid made again with its faces in another order, common, cut and fuse (two shapes, or many in one boolean), merging same-domain faces, measures (sub-shapes, free boundaries, points along an edge or on a surface, the kind of a face's surface, volume, area and centroid, validity, bounding box, triangles), STEP and IGES. Its function list is the seam a browser build reimplements. xcad_loft, X_CAD_new, prop_hub, vehicle_cad, wing_modify and hull_modify are on it; the extraction modules (and bb2's scripts, some tests) still reach OpenCascade through its binding helpers (`_occ`, `_static`, `_topods`) until they move | both, web | kernel, tool, wing, hull, blade, hull_modify, hull_eq, tip_new |
+| `cad_kernel.py` | The CAD kernel (27 Nov 2026, Eddie's request): the one module that calls OpenCascade, pythonocc-core or cadquery-ocp. Plain data in (points, pole grids, knots, numbers, paths), shapes out as opaque handles: edges (straight, arcs, B-spline), a curve through points, wires, faces (planar, on a cylinder), B-spline surfaces (rational too) and their faces, lofts, sewing (a shell, or a solid), compounds, box, cylinder, revolve, prism, moves and mirror images, a solid made again with its faces in another order, common, cut and fuse (two shapes, or many in one boolean), merging same-domain faces, measures (sub-shapes, free boundaries, points along an edge (evenly in its parameter or in arc length) or on a surface, the kind of a face's surface, volume, area and centroid, validity, bounding box, triangles), the cuts of a shape by a plane or a cylinder and an edge's or a face's parameter range and points (10 Dec 2026, for From CAD), STEP and IGES. Its function list is the seam a browser build reimplements. xcad_loft, X_CAD_new, prop_hub, vehicle_cad, wing_modify and hull_modify are on it, and since 10 Dec 2026 the extraction modules of From CAD; bb2's scripts and some tests still reach OpenCascade through its binding helpers (`_occ`, `_static`, `_topods`) | both, web | kernel, tool, wing, hull, blade, hull_modify, hull_eq, tip_new |
 | `xcad_loft.py` | The solid through section loops (XCAD files): four patches along the span, the tip patch over the cap, the flat root; two lofts joined at a section (`loft_split`); half bodies; STEP and IGES (through cad_kernel, whose functions it keeps under their old names) | both | tool, wing, hull, hull_modify, hull_eq |
 | `temp_rudder_cad.py` | A stopgap: the CAD of a file of modified sections with the original above them, as two lofts joined at H (the modified part, the unmodified part); sections of any number of points put onto the original's layout | both | tool |
 | `X_CAD_new.py` | The MSc blade's CAD by the DRDC five-surface method (supersedes `X_CAD.py`); OpenCascade through cad_kernel, so either binding; a grid's row parameters when the grids carry them (the lines of the planform, 8 Dec 2026) | X_geom | tip_new, blade, kernel |
@@ -83,10 +83,10 @@ The DRDC blade pipeline (DRDC TM 2013-177 and -178), which the blade builds on:
 
 | Module | What it does | Where | Tests |
 | --- | --- | --- | --- |
-| `Rudder_geom_extraction.py` | The rudder's sections, tilted tip section, cap and spanwise parameters from its STEP or IGES | both | rudder_param |
+| `Rudder_geom_extraction.py` | The rudder's sections, tilted tip section, cap and spanwise parameters from its STEP or IGES; the CAD through cad_kernel (10 Dec 2026: it imports without OCC) | both | rudder_param, tool |
 | `rot_axis.py`, `skew_symmetric_matrix.py` | Rotation about an axis (the user's helpers) | both | rudder_param, blade |
-| `blade_extraction.py` | A propeller blade's six distributions, section shapes and diameter from its CAD | X_geom | blade |
-| `hull_extraction.py` | A hull's stations and hydrostatics from its CAD, or from SUBOFF's equations; its solids' properties and validity through cad_kernel (the rest of From CAD still on the binding helpers) | X_geom | hull_modify, hull_eq, hull |
+| `blade_extraction.py` | A propeller blade's six distributions, section shapes and diameter from its CAD; its hub measured from the file's faces of revolution (`measure_hub`: a cylinder, or the cone with its rounded nose; 10 Dec 2026), the root where the blade leaves a cone; the CAD through cad_kernel | X_geom | blade |
+| `hull_extraction.py` | A hull's stations and hydrostatics from its CAD, or from SUBOFF's equations; the CAD through cad_kernel (its solids' properties and validity; since 10 Dec 2026 its cuts and SUBOFF's solid too) | X_geom | hull_modify, hull_eq, hull |
 
 ## Rudder section fit
 
@@ -139,16 +139,16 @@ suites without OCC; the cloud runs them with cadquery-ocp under Xvfb).
 | tool | `_xgeom_tool_test.py` (`--gui`) | xcad_loft, the rudder adapter (its reset too), temp_rudder_cad, the window (Reset in the File box); bounding laws and the original kept inside in the adapter and the window, rudder_laws_setup, the Rudder slot's two options | both |
 | wing | `_xgeom_wing_test.py` (`--gui`) | wing_modify, xgeom_wing, the planar rudder and its conversion, fins and wings on the vehicle, the blended wing body (and the Hull slot's Body box); control points added to a 2-segment curve and the adapters' reset | X_geom |
 | hull | `_xgeom_hull_test.py` (`--gui`) | xgeom_hull, the vehicle (every root on the hull), the Vehicle CAD | X_geom |
-| blade | `_xgeom_blade_test.py` (`--gui`) | blade_modify and its files, extraction, sections, hub, the root on its hub; control points added to a 2-segment curve (model, files, adapter, window) and the adapter's reset | X_geom |
+| blade | `_xgeom_blade_test.py` (`--gui`) | blade_modify and its files, extraction (the hub measured), sections, hub, the root on its hub; control points added to a 2-segment curve (model, files, adapter, window) and the adapter's reset | X_geom |
 | workflow | `_xgeom_workflow_test.py` (`--cad`: also a blade sample's CAD) | the optimization workflow: the sample file, xgeom_space, Initial_sampling, xgeom_headless (fins' CAD when OCC is here) | X_geom |
 | files | `_xgeom_files_test.py` (`--gui`) | the component and assembly files | X_geom |
-| contract | `_xgeom_web_contract_test.py` | what the web app relies on (Eddie's; run before handing a change over) | X_geom |
+| contract | `_xgeom_web_contract_test.py` | what the web app relies on (Eddie's; run before handing a change over); From CAD's modules import without a binding, and its kernel functions K1 to K7 where OCC is | X_geom |
 | relations | `_xgeom_relations_test.py` (`--gui`) | xgeom_relations: the grammar, limits and following; relations and dependent bounds in every design space (the MSc optimisation's y4_frac), in the component files (the rudder's set-up among them), in the adapters and the window's rows; `min( )`, `max( )` and laws between curves | both (the Rudder folder: the module and the rudder) |
 | modify | `_rudder_modify_test.py` | rudder_modify, bezier_section, the replica's pieces; bounding laws and `inside_original`; the set-up as a component file (kind `rudder_h`) and what the reader refuses | both |
 | section_fit | `_section_fit_test.py` | Main_PSO, the replica, retruncate, temp_funcs | both |
 | rudder_param | `_rudder_param_test.py` | Rudder_geom_extraction's spanwise parameters | both |
 | tip_cap | `_tip_cap_test.py` | tip_cap | both |
-| kernel | `_cad_kernel_test.py` | cad_kernel: each function on shapes whose answers are known; the modules moved over to it call no OpenCascade themselves | both |
+| kernel | `_cad_kernel_test.py` | cad_kernel: each function on shapes whose answers are known (the cuts and the sampling of From CAD too); the modules moved over to it, the extraction modules among them, call no OpenCascade themselves | both |
 | hull_modify | `_hull_modify_test.py` | hull_modify | X_geom |
 | hull_eq | `_hull_test.py` | suboff, hull_extraction | X_geom |
 | airfoils | `_airfoils_test.py` | airfoils, para's section tables | X_geom |

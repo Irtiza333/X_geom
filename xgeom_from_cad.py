@@ -20,7 +20,9 @@ points or of segments in the tool, which refits the curve and shows the error
 (as it did already: "fitted to the parameter file (largest difference ...)").
 
     blade   blade_extraction.extract writes <case>.txt (the six distributions as
-            tables, the reference data) and the section files in out_dir; the
+            tables, the reference data; the hub measured from the file when it
+            has one, 10 Dec 2026, the report saying what was measured so the
+            user can check it) and the section files in out_dir; the
             curves are fitted (2 segments, or 1 segment of 3 to MAX_POINTS
             control points) and the set-up with them is written as
             <case>_setup.txt (blade_setup: the tool's adapter, the variables of
@@ -157,6 +159,14 @@ def blade_from_cad(cad_path, out_dir, case=None, progress=print, **extract_kw):
               + f" ({100 * f[1]:.2f} % of its range)" for c, f in forms.items()]
     report.append(f"the blade rebuilt from the tables lies within {res['deviation'][0, :, 0].max():.2f} mm of the "
                   f"cuts; {len(res['cuts'])} cuts, {res['blades']} blades, R {res['R_mm']:.1f} mm")
+    m = res.get("measured")
+    if m is not None:                                       # the hub measured: for the user to confirm
+        report.append(f"hub measured from the file: {BX.hub_text(m)}, the model within {m['fit']:.2f} mm of its "
+                      f"faces" + ("" if res.get("hub_taken") else "; not taken (the default cylinder of the root "
+                                  "radius instead)") + ": check it in the Blade and hub box")
+    else:
+        report.append("hub: none in the file (or not measured): a cylinder of the root radius, "
+                      f"{1000 * res['hub']['hub_height_m']:.0f} mm long; check it in the Blade and hub box")
     progress(f"done in {time.time() - t0:.0f} s")
     return {"kind": "blade", "setup": setup, "file": res["component"], "forms": forms, "report": report,
             "extraction": res, "seconds": time.time() - t0}
@@ -353,7 +363,9 @@ def rudder_from_cad(cad_path, out_dir, case=None, progress=print, num_sec=None):
     os.makedirs(folder, exist_ok=True)
     t0 = time.time()
     progress(f"extracting {os.path.basename(cad_path)}: the sections, the tip and the cap")
-    kw = {} if num_sec is None else {"num_sec": int(num_sec)}
+    kw = {"cut_height": None}                   # 200 mm, or the top of the LE on a shorter rudder
+    if num_sec is not None:
+        kw["num_sec"] = int(num_sec)
     RGE.run(cad_path, out_dir=folder, plot=False, **kw)
     stack = rudder_files_partial(folder, "sections_stack_*_raw_mm.dat")
     secs = [s for s in RM.read_stack(stack) if s.tilt_deg == 0.0]

@@ -12,7 +12,8 @@ anything not checked here. Adding methods, keys, settings, preview entries or as
     python _xgeom_web_contract_test.py
 
 Sections:
-  1. imports        each component's modules import without Tk or OCC (the browser has neither)
+  1. imports        each component's modules import without Tk or OCC (the browser has neither); From CAD's
+                    modules without Tk or any OCCT binding (10 Dec 2026: they reach the CAD through cad_kernel)
   2. adapters       the adapter methods and their return shapes (the same ones xgeom_tool.py uses)
   3. preview        the preview() entries the web app draws, per component
   4. internals      design-object attributes the web app's 2D views still read directly (see below)
@@ -21,7 +22,10 @@ Sections:
   7. messages       the start of the error messages the web app turns into plain language
   8. kernel         cad_kernel.py's public functions with their parameters, and surface_kind's words, as at the
                     398a6c8 commit: the browser's kernel reimplements them, so functions are added, not renamed
-                    (a new one is a note: the browser's kernel needs it too)
+                    (a new one, or an optional parameter added at the end of one, is a note: the browser's
+                    kernel needs it too); with OCC here, what the From CAD functions K1 to K7 give (10 Dec
+                    2026: plane_section, cylinder_section, edge_range, edge_values, face_range, face_values,
+                    edge_points' spacing) on shapes whose answers are known
 
 Section 4 is the fragile one: those are design internals. The plan is for each adapter's preview() to return
 what the 2D views draw (planform, sections, profile, control points) so the web app stops reading them;
@@ -54,6 +58,10 @@ COMPONENTS = {
 REQUIRES = {"hull": ("hull_modify",), "blade": ("blade_modify", "blade_control", "x_blade_new", "prop_hub", "blade_sections"),
             "rudder": ("rudder_modify", "bezier_section", "modify_control"),
             "fin": ("wing_modify", "tip_cap"), "wing": ("wing_modify", "tip_cap")}
+
+# From CAD's modules (10 Dec 2026, Eddie's note: From CAD in the browser): they import with no OCCT binding at all,
+# reaching the CAD only through cad_kernel, whose functions the browser's kernel reimplements
+FROM_CAD = ("xgeom_from_cad", "Rudder_geom_extraction", "hull_extraction", "blade_extraction")
 
 # the form changes the web app offers, where the adapter has them (it checks with hasattr)
 FORM_CALLS = {
@@ -130,6 +138,27 @@ def attempt(name, fn):
 
 # ----------------------------------------------------------------------------- 1. imports
 
+_IMPORT_PROBE = r"""
+import importlib, importlib.abc, json, os, sys
+BLOCKED = ("tkinter", "_tkinter", "OCC", "OCP")
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError(f"{name} is not in the browser")
+        return None
+sys.meta_path.insert(0, Block())
+os.environ["MPLBACKEND"] = "Agg"
+sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[1])
+out = {}
+for module in sys.argv[2:]:
+    try:
+        importlib.import_module(module)
+        out[module] = None
+    except Exception as exc:
+        out[module] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(out))
+"""
+
 _PROBE = r"""
 import importlib.abc, json, os, sys
 BLOCKED = ("tkinter", "_tkinter", "OCC")
@@ -173,6 +202,14 @@ def test_imports():
         for m in mods:
             check(f"{kind}: module {m}.py is here (the web app checks for it by name)",
                   os.path.isfile(os.path.join(HERE, m + ".py")))
+    r = subprocess.run([sys.executable, "-c", _IMPORT_PROBE, HERE, *FROM_CAD], capture_output=True, text=True,
+                       timeout=600)
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        out = {m: (r.stderr.strip().splitlines() or ["no output"])[-1] for m in FROM_CAD}
+    for m in FROM_CAD:
+        check(f"From CAD: {m} imports without Tk or any OCCT binding", out.get(m) is None, out.get(m) or "")
 
 
 # ----------------------------------------------------------------------------- 2. adapters
@@ -485,19 +522,87 @@ def test_messages(tmp):
 
 # ----------------------------------------------------------------------------- 8. kernel
 
+def grown(old, f):
+    """Has the function f the parameters of the signature text old, in order, and after them only optional ones
+    (an optional parameter added at the end keeps every call of before working)?"""
+    import inspect
+    params = list(inspect.signature(f).parameters.values())
+    before = [p.strip() for p in old[1:-1].split(",") if p.strip()]
+    return (len(params) >= len(before) and [str(p) for p in params[:len(before)]] == before
+            and all(p.default is not inspect.Parameter.empty for p in params[len(before):]))
+
+
 def test_kernel():
     print("8. kernel: cad_kernel.py's functions and their parameters, as at the 398a6c8 commit")
     import inspect
     import cad_kernel as CK
-    now = {n: str(inspect.signature(f)) for n, f in vars(CK).items()
-           if inspect.isfunction(f) and not n.startswith("_") and f.__module__ == CK.__name__}
-    gone = [f"{n}{sig} (now {now[n] if n in now else 'missing'})" for n, sig in KERNEL.items() if now.get(n) != sig]
+    funcs = {n: f for n, f in vars(CK).items()
+             if inspect.isfunction(f) and not n.startswith("_") and f.__module__ == CK.__name__}
+    now = {n: str(inspect.signature(f)) for n, f in funcs.items()}
+    gone = [f"{n}{sig} (now {now[n] if n in now else 'missing'})" for n, sig in KERNEL.items()
+            if now.get(n) != sig and not (n in funcs and grown(sig, funcs[n]))]
     check(f"the {len(KERNEL)} functions, each with its parameters", not gone, "; ".join(gone))
     words = tuple(w for _, w in getattr(CK, "_SURFACE_KINDS", ())) + ("other",)
     check("surface_kind's words: " + ", ".join(SURFACE_KINDS), words == SURFACE_KINDS,
           "" if words == SURFACE_KINDS else f"now {', '.join(words)}")
+    for n in sorted(n for n in KERNEL if n in now and now[n] != KERNEL[n] and grown(KERNEL[n], funcs[n])):
+        note(f"cad_kernel.{n}{now[n]} has an optional parameter more since 398a6c8 (it was {n}{KERNEL[n]}): the "
+             f"browser's kernel needs it too")
     for n in sorted(set(now) - set(KERNEL)):
         note(f"cad_kernel.{n}{now[n]} is new since 398a6c8: the browser's kernel needs it too")
+    if not CK.available():
+        print("  (K1 to K7, From CAD's kernel functions: checked where pythonocc-core or cadquery-ocp is; not here)")
+        return
+    attempt("K1 to K7, From CAD's kernel functions", lambda: test_from_cad_kernel(CK))
+
+
+def test_from_cad_kernel(CK):
+    """K1 to K7 (10 Dec 2026, Eddie's From CAD note): what each gives on shapes whose answers are known. The
+    browser's kernel must give the same (test_cad_kernel_api.py there)."""
+    pts = lambda edges, n=9: np.vstack([CK.edge_points(e, n) for e in edges])            # noqa: E731
+    cut = CK.plane_section(CK.box((0, 0, 0), (2, 3, 4)), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0))
+    p = pts(cut)
+    check("K1 plane_section: box (0,0,0)-(2,3,4) at z = 1, 4 edges on z = 1 (1e-9); a plane that misses it: []",
+          len(cut) == 4 and float(np.abs(p[:, 2] - 1.0).max()) < 1e-9
+          and CK.plane_section(CK.box((0, 0, 0), (2, 3, 4)), (0.0, 0.0, 9.0), (0.0, 0.0, 1.0)) == [],
+          f"{len(cut)} edges, z off by {np.abs(p[:, 2] - 1.0).max():.1e}")
+    import hull_extraction
+    import suboff
+    hull = hull_extraction.revolve(*suboff.profile())                       # the SUBOFF solid, mm
+    length = float(np.diff(CK.bounding_box(hull)[:, 0])[0])
+    mid = CK.plane_section(hull, (0.5 * length, 0.0, 0.0), (1.0, 0.0, 0.0))
+    r = np.hypot(*pts(mid, 41)[:, 1:].T)
+    check("K1 plane_section: the SUBOFF solid at x = L/2, one loop of radius 254 mm (1e-6)",
+          len(mid) == 1 and float(np.abs(r - 254.0).max()) < 1e-6, f"{len(mid)} edges, radius {r.mean():.9f} mm")
+    ring = CK.cylinder_section(CK.box((-1, -1, -1), (1, 1, 1)), (-2.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.5, 4.0)
+    q = pts(ring, 41)
+    check("K2 cylinder_section: box (-1,-1,-1)-(1,1,1), radius 0.5 on x from x = -2, 4 long: 2 closed edges at "
+          "radius 0.5 (1e-9), x = -1 and 1", len(ring) == 2 and float(np.abs(np.hypot(q[:, 1], q[:, 2]) - 0.5).max())
+          < 1e-9 and sorted(set(np.round(q[:, 0], 9))) == [-1.0, 1.0], f"{len(ring)} edges")
+    line = CK.line_edge((0, 0, 0), (1, 0, 0))
+    check("K3 edge_range: line_edge (0,0,0)-(1,0,0) gives (0, 1)", CK.edge_range(line) == (0.0, 1.0),
+          str(CK.edge_range(line)))
+    arc = CK.arc_edge((1, 0, 0), (np.sqrt(0.5), np.sqrt(0.5), 0), (0, 1, 0))
+    t0, t1 = CK.edge_range(arc)
+    v = CK.edge_values(arc, np.linspace(t0, t1, 11))
+    check("K4 edge_values: arc_edge (1,0,0)-(0,1,0), 11 points over its range on the unit circle (1e-12), "
+          "(11, 3)", v.shape == (11, 3) and float(np.abs(np.hypot(v[:, 0], v[:, 1]) - 1.0).max()) < 1e-12
+          and abs(t1 - t0 - 0.5 * np.pi) < 1e-12, f"range {t0:.6f} .. {t1:.6f}")
+    side = next(f for f in CK.faces(hull) if CK.surface_kind(f) == "cylinder")          # the middle body
+    u0, u1, v0, v1 = CK.face_range(side)
+    check("K5 face_range: SUBOFF's middle body, 0 .. 2 pi round, its length along",
+          abs(u1 - u0 - 2.0 * np.pi) < 1e-12 and v1 > v0, f"({u0:.6f}, {u1:.6f}, {v0:.6f}, {v1:.6f})")
+    uu, vv = np.meshgrid(np.linspace(u0, u1, 5), np.linspace(v0, v1, 5), indexing="ij")
+    g = CK.face_values(side, uu.ravel(), vv.ravel())
+    check("K6 face_values: a 5 x 5 grid on SUBOFF's middle body, radius 254 mm (1e-9), (25, 3)",
+          g.shape == (25, 3) and float(np.abs(np.hypot(g[:, 1], g[:, 2]) - 254.0).max()) < 1e-9,
+          f"x {g[:, 0].min():.3f} .. {g[:, 0].max():.3f} mm")
+    e = CK.edge_points(arc, 11, spacing="length")
+    d = np.linalg.norm(np.diff(e, axis=0), axis=1)
+    check("K7 edge_points(spacing='length'): 11 points on arc_edge, neighbours' spacing alike to 1e-6 of the "
+          "length; the default spacing as before ('parameter')",
+          float((d.max() - d.min()) / d.sum()) < 1e-6
+          and float(np.abs(CK.edge_points(arc, 11) - v).max()) < 1e-12, f"{(d.max() - d.min()) / d.sum():.1e}")
 
 
 # ----------------------------------------------------------------------------- run
