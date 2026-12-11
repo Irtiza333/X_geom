@@ -126,6 +126,20 @@ a change of either radius stretches the curves over the new span. A curve has
     (da1, va1 ..; db1, vb1 ..); the form's own points stay as they are.
   as the file (FileCurve, vary N): the file's cubic spline over the span, no
     design variables.
+Pinned ends (11 Dec 2026): a curve of 1 or 2 segments may leave the original
+(the table's rows, a FileCurve kept with the curve) at r/R start and rejoin it
+at r/R end: its first control point (P1, C0) sits on the original at start and
+the curve leaves it along the original's tangent (the next point, A1 or C1, on
+that tangent), so value and slope are continuous; below start the curve is the
+original. The same at end with the last points. The Bezier then spans start ..
+end (its fractions of that span), start and end are its variables (r/R on the
+original's own span, carried with it when the radii change) and the values the
+ends fix are not. A 2-segment curve needs a point added to a pinned end's
+segment (the one on the tangent), a 1-segment curve one control point more per
+pinned end (pinned_order). In a component file: var lines <curve>.start and
+<curve>.end, and '# original <curve> <values at the table's rows>' (xgeom_files).
+A blade frozen to its original near the hub keeps its root, its extension into
+the hub and its footprint there whatever the rest of it does.
 fit_design fits the curves to the file (positions, weights and values by least
 squares); with vary lines only the distributions flagged Y.
 
@@ -468,14 +482,68 @@ def fractions_from_positions(u):
     return fractions_from_heights(1.0 - np.asarray(u, dtype=float))
 
 
+PIN_KEYS = ("start", "end")      # a curve's pinned ends (11 Dec 2026): its variables, r/R on the original
+PIN_GAP = 0.1                    # the point on a pinned end's tangent keeps this fraction of its stretch from the
+                                 # end (the fits, the default bounds), so the curve leaves the original smoothly
+
+
+def pins_of(curve):
+    """(start pinned?, end pinned?) of a curve: does its first control point (P1, C0) leave the original at
+    start, does its last (P7, Cm) rejoin it at end? A FileCurve: neither."""
+    return getattr(curve, "start", None) is not None, getattr(curve, "end", None) is not None
+
+
+def _pin_span(curve, r0, r1):
+    """(rs, re): r/R of a curve's first and last control points on the span r0 .. r1. Unpinned, r0 and r1; a
+    pinned end at start (end), r/R on the original's own span, carried onto r0 .. r1 as the original's rows are
+    (fractions of the span: FileCurve.radii)."""
+    s, e = curve.start, curve.end
+    if s is None and e is None:
+        return r0, r1
+    o0, o1 = float(curve.orig.r[0]), float(curve.orig.r[-1])
+    same = r0 == o0 and r1 == o1
+    rs = r0 if s is None else s if same else r0 + (s - o0) / (o1 - o0) * (r1 - r0)
+    re = r1 if e is None else e if same else r1 - (o1 - e) / (o1 - o0) * (r1 - r0)
+    return rs, re
+
+
+def _orig_at(orig, x):
+    """(value, slope) of the original (its cubic spline through its rows, as FileCurve.prop has it) at the r/R x
+    of its own span; the slope per unit r/R."""
+    cs = CubicSpline(np.asarray(orig.r, dtype=float), np.asarray(orig.v, dtype=float))
+    return float(cs(x)), float(cs(x, 1))
+
+
+def _pin_ends(curve, has_start, has_end):
+    """start and end of a curve with pinned ends, as numbers on the original's span (clamped to it); None for
+    an end that is not pinned. ValueError without an original."""
+    if not (has_start or has_end):
+        return None, None
+    if curve.orig is None:
+        raise ValueError("a curve with a pinned end needs the original it follows")
+    o0, o1 = float(curve.orig.r[0]), float(curve.orig.r[-1])
+    clamp = lambda x: min(max(float(x), o0), o1)
+    return (clamp(curve.start) if has_start else None), (clamp(curve.end) if has_end else None)
+
+
 @dataclass
 class BladeCurve:
     """1 segment: a Bezier with control points C0 (root) .. Cm (tip) at
     positions u (fractions of the span, 0 at the root .. 1 at the tip) with
     values v, in the distribution's units. Its design variables (keys): the
-    fractions d1 .. d(m-1) that place the inner points, the values v0 .. vm."""
+    fractions d1 .. d(m-1) that place the inner points, the values v0 .. vm.
+
+    Pinned ends (11 Dec 2026): with start, C0 sits on the original (orig, a
+    FileCurve: the table's rows) at r/R start and the curve leaves it along
+    its tangent there (C1 on that tangent), the original below start; with
+    end, Cm sits on it at end and C(m-1) on its tangent, the original above.
+    u then spans C0 .. Cm, start .. end. start and end are variables (keys);
+    v0 and v1 (v(m-1) and vm) are not: they follow the original."""
     u: np.ndarray
     v: np.ndarray
+    start: float = None
+    end: float = None
+    orig: object = None
     segments = 1
 
     @property
@@ -483,27 +551,79 @@ class BladeCurve:
         return len(self.u) - 1
 
     @staticmethod
-    def keys_of(order):
-        return [f"d{k}" for k in range(1, order)] + [f"v{k}" for k in range(order + 1)]
+    def keys_of(order, start=False, end=False):
+        """The variables' keys (d1 .. d(m-1), v0 .. vm); start and/or end (pinned ends) in the place of the
+        values that follow the original. ValueError for too few control points for the pinned ends."""
+        need = 1 + int(bool(start)) + int(bool(end))
+        if (start or end) and order < need:
+            raise ValueError(f"a 1-segment curve with {'both ends' if start and end else 'an end'} on the original "
+                             f"has {need + 1} control points at least (the end and the point on its tangent "
+                             f"follow the original)")
+        gone = ({"v0", "v1"} if start else set()) | ({f"v{order}", f"v{order - 1}"} if end else set())
+        return ((["start"] if start else []) + [f"d{k}" for k in range(1, order)]
+                + [f"v{k}" for k in range(order + 1) if f"v{k}" not in gone] + (["end"] if end else []))
 
     def keys(self):
-        return self.keys_of(self.order)
+        return self.keys_of(self.order, *pins_of(self))
 
     def get(self, key):
+        if key in PIN_KEYS:
+            x = getattr(self, key)
+            if x is None:
+                raise KeyError(f"this curve has no pinned {key}")
+            return float(x)
         k = int(key[1:])
         return float(fractions_from_positions(self.u)[k - 1]) if key[0] == "d" else float(self.v[k])
 
     @classmethod
-    def from_keys(cls, vals, order):
+    def from_keys(cls, vals, order, orig=None):
+        """The curve of these variables (keys); with start or end among them (pinned ends) orig, the original
+        they follow, and the values that follow it worked out."""
+        has_s, has_e = "start" in vals, "end" in vals
         d = np.clip([vals[f"d{k}"] for k in range(1, order)], 0.0, 1.0)
-        return cls(positions_from_fractions(d), np.array([vals[f"v{k}"] for k in range(order + 1)], dtype=float))
+        if not (has_s or has_e):
+            return cls(positions_from_fractions(d), np.array([vals[f"v{k}"] for k in range(order + 1)], dtype=float))
+        v = np.array([vals.get(f"v{k}", 0.0) for k in range(order + 1)], dtype=float)
+        cu = cls(positions_from_fractions(d), v, vals.get("start"), vals.get("end"), orig)
+        cu.start, cu.end = _pin_ends(cu, has_s, has_e)
+        return cu.pinned()
+
+    def with_keys(self, vals):
+        """The same form (order, pinned ends, original) with these variables."""
+        return type(self).from_keys(vals, self.order, self.orig)
+
+    def pinned(self):
+        """The curve with the values its pinned ends fix: C0 (Cm) the original's at start (end), C1 (C(m-1)) on
+        the original's tangent there; itself when no end is pinned."""
+        has_s, has_e = pins_of(self)
+        if not (has_s or has_e):
+            return self
+        self.keys_of(self.order, has_s, has_e)                     # enough control points
+        o0, o1 = float(self.orig.r[0]), float(self.orig.r[-1])
+        s = self.start if has_s else o0
+        e = self.end if has_e else o1
+        u, v = np.asarray(self.u, dtype=float), np.array(self.v, dtype=float)
+        m = len(u) - 1
+        if has_s:
+            f, slope = _orig_at(self.orig, s)
+            v[0], v[1] = f, f + slope * u[1] * (e - s)
+        if has_e:
+            f, slope = _orig_at(self.orig, e)
+            v[m], v[m - 1] = f, f + slope * (u[m - 1] - 1.0) * (e - s)
+        return BladeCurve(np.array(u), v, self.start, self.end, self.orig)
 
     def key(self):
-        return (1, np.asarray(self.u, dtype=float).tobytes(), np.asarray(self.v, dtype=float).tobytes())
+        base = (1, np.asarray(self.u, dtype=float).tobytes(), np.asarray(self.v, dtype=float).tobytes())
+        return base if not any(pins_of(self)) else base + (self.start, self.end, self.orig.key())
+
+    def span(self, r0, r1):
+        """r/R of C0 and Cm on the span r0 .. r1 (pinned ends: where they leave and rejoin the original)."""
+        return _pin_span(self, r0, r1)
 
     def ctrl(self, r0, r1):
         """The control points (r/R, value), root first."""
-        return np.column_stack((r0 + np.asarray(self.u, dtype=float) * (r1 - r0), self.v))
+        rs, re = self.span(r0, r1)
+        return np.column_stack((rs + np.asarray(self.u, dtype=float) * (re - rs), self.v))
 
     def weights(self):
         return np.ones(len(self.u))
@@ -511,9 +631,28 @@ class BladeCurve:
     def beziers(self, r0, r1):
         return [Bezier(self.ctrl(r0, r1))]
 
+    def moves(self):
+        """For each control point of ctrl, the variables that place it (a pinned end: start or end; the point
+        on its tangent: its fraction d)."""
+        m = self.order
+        has_s, has_e = pins_of(self)
+        out = []
+        for k in range(m + 1):
+            if k == 0 and has_s:
+                out.append(("start",))
+            elif k == m and has_e:
+                out.append(("end",))
+            else:
+                q = (f"d{k}",) if 0 < k < m else ()
+                follows = (k == 1 and has_s) or (k == m - 1 and has_e)
+                out.append(q + (() if follows else (f"v{k}",)))
+        return out
+
     def scaled(self, f):
-        """The curve with its values times f."""
-        return BladeCurve(np.array(self.u, dtype=float), np.asarray(self.v, dtype=float) * f)
+        """The curve with its values times f (a pinned curve's original too)."""
+        orig = None if self.orig is None else self.orig.scaled(f)
+        return BladeCurve(np.array(self.u, dtype=float), np.asarray(self.v, dtype=float) * f, self.start, self.end,
+                          orig)
 
 
 def added_points(order):
@@ -583,7 +722,18 @@ class TwoSegmentCurve:
     3 + n: the form's own points keep their places, their weights and the zero
     slope at P4. The added points' keys are da1, va1, .. and db1, vb1, ..;
     order is then the pair (3 + m, 3 + n). With none added (the default) the
-    curve is the form of before exactly, order 3."""
+    curve is the form of before exactly, order 3.
+
+    Pinned ends (11 Dec 2026): with start, P1 sits on the original (orig, a
+    FileCurve: the table's rows) at r/R start and the curve leaves it along
+    its tangent there: A1 lies on that tangent, so a pinned start needs a
+    point added to the first segment (A1's value follows, its place da1 stays
+    a variable). The original is the curve below start. With end the same at
+    the tip: P7 on the original at end, the last point added to the second
+    segment on its tangent, the original above end. The fractions (u4, d1, d2,
+    da, db) then span P1 .. P7, start .. end. start and end are variables
+    (keys); v1 and va1 (v7 and the last vb) are not: they follow the
+    original."""
     v1: float
     d1: float
     w23: float
@@ -594,14 +744,20 @@ class TwoSegmentCurve:
     v7: float
     a: tuple = ()
     b: tuple = ()
+    start: float = None
+    end: float = None
+    orig: object = None
     segments = 2
     KEYS = ("v1", "d1", "w23", "u4", "v4", "d2", "w56", "v7")
     LABELS = {"v1": "P1 value (root)", "d1": "P2=P3 d1", "w23": "P2=P3 weight", "u4": "P4 position",
-              "v4": "P4 value", "d2": "P5=P6 d2", "w56": "P5=P6 weight", "v7": "P7 value (tip)"}
+              "v4": "P4 value", "d2": "P5=P6 d2", "w56": "P5=P6 weight", "v7": "P7 value (tip)",
+              "start": "P1 at r/R (on the original)", "end": "P7 at r/R (on the original)"}
 
     def __post_init__(self):
         self.a = tuple((float(d), float(v)) for d, v in self.a)
         self.b = tuple((float(d), float(v)) for d, v in self.b)
+        self.start = None if self.start is None else float(self.start)
+        self.end = None if self.end is None else float(self.end)
 
     @property
     def order(self):
@@ -609,16 +765,29 @@ class TwoSegmentCurve:
         return two_segment_order(len(self.a), len(self.b))
 
     @classmethod
-    def keys_of(cls, order=3):
-        """The variables' keys from the root to the tip, for the form's own order (3) or a pair of orders."""
+    def keys_of(cls, order=3, start=False, end=False):
+        """The variables' keys from the root to the tip, for the form's own order (3) or a pair of orders; start
+        and/or end (pinned ends) in the place of the values that follow the original. ValueError when a pinned
+        end's segment has no point added to it (the point on the original's tangent)."""
         m, n = added_points(order)
-        return (["v1"] + [f"{q}a{k}" for k in range(1, m + 1) for q in "dv"] + ["d1", "w23", "u4", "v4", "d2", "w56"]
+        if (start and not m) or (end and not n):
+            raise ValueError(f"a 2-segment curve with its {'P1' if start and not m else 'P7'} on the original has "
+                             f"a point added to that segment for the original's tangent ({SEG_POINTS[0] + 1} "
+                             f"control points on it at least)")
+        gone = ({"v1", "va1"} if start else set()) | ({"v7", f"vb{n}"} if end else set())
+        keys = (["v1"] + [f"{q}a{k}" for k in range(1, m + 1) for q in "dv"] + ["d1", "w23", "u4", "v4", "d2", "w56"]
                 + [f"{q}b{k}" for k in range(1, n + 1) for q in "dv"] + ["v7"])
+        return (["start"] if start else []) + [k for k in keys if k not in gone] + (["end"] if end else [])
 
     def keys(self):
-        return self.keys_of(self.order)
+        return self.keys_of(self.order, *pins_of(self))
 
     def get(self, key):
+        if key in PIN_KEYS:
+            x = getattr(self, key)
+            if x is None:
+                raise KeyError(f"this curve has no pinned {key}")
+            return float(x)
         if key in self.KEYS:
             return float(getattr(self, key))
         if len(key) < 3 or key[0] not in "dv" or key[1] not in "ab" or not key[2:].isdigit():
@@ -630,7 +799,14 @@ class TwoSegmentCurve:
         return float(pts[k - 1]["dv".index(key[0])])
 
     @classmethod
-    def from_keys(cls, vals, order=3):
+    def from_keys(cls, vals, order=3, orig=None):
+        """The curve of these variables (keys); with start or end among them (pinned ends) orig, the original
+        they follow, and the values that follow it worked out."""
+        has_s, has_e = "start" in vals, "end" in vals
+        if has_s or has_e:
+            m, n = added_points(order)
+            vals = {**{k: 0.0 for k in ("v1", "va1") if has_s}, **{k: 0.0 for k in ("v7", f"vb{n}") if has_e},
+                    **vals}
         q = {k: float(vals[k]) for k in cls.KEYS}
         q["u4"] = min(max(q["u4"], 1e-3), 1.0 - 1e-3)               # P4 strictly inside the span
         for k in ("d1", "d2"):
@@ -641,10 +817,43 @@ class TwoSegmentCurve:
         for s, count in (("a", m), ("b", n)):
             q[s] = tuple((min(max(float(vals[f"d{s}{k}"]), 0.0), 1.0), float(vals[f"v{s}{k}"]))
                          for k in range(1, count + 1))
-        return cls(**q)
+        if not (has_s or has_e):
+            return cls(**q)
+        cu = cls(**q, start=vals.get("start"), end=vals.get("end"), orig=orig)
+        cu.start, cu.end = _pin_ends(cu, has_s, has_e)
+        return cu.pinned()
+
+    def with_keys(self, vals):
+        """The same form (orders, pinned ends, original) with these variables."""
+        return type(self).from_keys(vals, self.order, self.orig)
+
+    def pinned(self):
+        """The curve with the values its pinned ends fix: P1 (P7) the original's at start (end), A1 (the last
+        point added to the second segment) on the original's tangent there; itself when no end is pinned."""
+        has_s, has_e = pins_of(self)
+        if not (has_s or has_e):
+            return self
+        self.keys_of(self.order, has_s, has_e)                     # the points on the tangents are there
+        o0, o1 = float(self.orig.r[0]), float(self.orig.r[-1])
+        s = self.start if has_s else o0
+        e = self.end if has_e else o1
+        x = self._ctrl_on(0.0, 1.0)[:, 0]                          # the control points' places, 0 at P1 .. 1 at P7
+        v1, v7, a, b = self.v1, self.v7, list(self.a), list(self.b)
+        if has_s:
+            f, slope = _orig_at(self.orig, s)
+            v1, a[0] = f, (a[0][0], f + slope * x[1] * (e - s))
+        if has_e:
+            f, slope = _orig_at(self.orig, e)
+            v7, b[-1] = f, (b[-1][0], f + slope * (x[-2] - 1.0) * (e - s))
+        return dataclasses.replace(self, v1=v1, v7=v7, a=tuple(a), b=tuple(b))
 
     def key(self):
-        return (2,) + tuple(float(getattr(self, k)) for k in self.KEYS) + (self.a, self.b)
+        base = (2,) + tuple(float(getattr(self, k)) for k in self.KEYS) + (self.a, self.b)
+        return base if not any(pins_of(self)) else base + (self.start, self.end, self.orig.key())
+
+    def span(self, r0, r1):
+        """r/R of P1 and P7 on the span r0 .. r1 (pinned ends: where they leave and rejoin the original)."""
+        return _pin_span(self, r0, r1)
 
     @property
     def v(self):
@@ -661,33 +870,43 @@ class TwoSegmentCurve:
                                    a=tuple((d, x) for (d, _), x in zip(self.a, vals[1:m + 1])),
                                    b=tuple((d, x) for (d, _), x in zip(self.b, vals[m + 2:m + 2 + n])))
 
+    def _radii_on(self, rs, re):
+        """r/R of P2 = P3, P4 and P5 = P6 with P1 at rs and P7 at re."""
+        r4 = rs + self.u4 * (re - rs)
+        return r4 - (r4 - rs) * self.d1, r4, r4 + (re - r4) * self.d2
+
     def radii(self, r0, r1):
         """r/R of P2 = P3, P4 and P5 = P6."""
-        r4 = r0 + self.u4 * (r1 - r0)
-        return r4 - (r4 - r0) * self.d1, r4, r4 + (r1 - r4) * self.d2
+        return self._radii_on(*self.span(r0, r1))
 
-    def added_radii(self, r0, r1):
-        """r/R of the added points: (A1 .. Am, root first; B1 .. Bn, towards the tip)."""
-        r2, _, r5 = self.radii(r0, r1)
+    def _added_on(self, rs, re):
+        r2, _, r5 = self._radii_on(rs, re)
         ra, rb = [], []
-        x = r0
+        x = rs
         for d, _ in self.a:
             x = x + d * (r2 - x)
             ra.append(x)
         x = r5
         for d, _ in self.b:
-            x = x + d * (r1 - x)
+            x = x + d * (re - x)
             rb.append(x)
         return ra, rb
+
+    def added_radii(self, r0, r1):
+        """r/R of the added points: (A1 .. Am, root first; B1 .. Bn, towards the tip)."""
+        return self._added_on(*self.span(r0, r1))
+
+    def _ctrl_on(self, rs, re):
+        r2, r4, r5 = self._radii_on(rs, re)
+        ra, rb = self._added_on(rs, re)
+        return np.array([[rs, self.v1]] + [[r, q] for r, (_, q) in zip(ra, self.a)]
+                        + [[r2, self.v4], [r2, self.v4], [r4, self.v4], [r5, self.v4], [r5, self.v4]]
+                        + [[r, q] for r, (_, q) in zip(rb, self.b)] + [[re, self.v7]], dtype=float)
 
     def ctrl(self, r0, r1):
         """The control points (r/R, value) from the root to the tip: P1, the points added to the first segment,
         P2, P3, P4, P5, P6, those added to the second, P7 (none added: P1 .. P7)."""
-        r2, r4, r5 = self.radii(r0, r1)
-        ra, rb = self.added_radii(r0, r1)
-        return np.array([[r0, self.v1]] + [[r, q] for r, (_, q) in zip(ra, self.a)]
-                        + [[r2, self.v4], [r2, self.v4], [r4, self.v4], [r5, self.v4], [r5, self.v4]]
-                        + [[r, q] for r, (_, q) in zip(rb, self.b)] + [[r1, self.v7]], dtype=float)
+        return self._ctrl_on(*self.span(r0, r1))
 
     def weights(self):
         return np.array([1.0] + [1.0] * len(self.a) + [self.w23, self.w23, 1.0, self.w56, self.w56]
@@ -699,13 +918,21 @@ class TwoSegmentCurve:
         return [Bezier(p[:k], w[:k]), Bezier(p[k - 1:], w[k - 1:])]
 
     def scaled(self, f):
+        """The curve with its values times f (a pinned curve's original too)."""
+        orig = None if self.orig is None else self.orig.scaled(f)
         return dataclasses.replace(self, v1=self.v1 * f, v4=self.v4 * f, v7=self.v7 * f,
-                                   a=tuple((d, q * f) for d, q in self.a), b=tuple((d, q * f) for d, q in self.b))
+                                   a=tuple((d, q * f) for d, q in self.a), b=tuple((d, q * f) for d, q in self.b),
+                                   orig=orig)
 
     # ---- what a panel and a plot show of it (the design tool's adapters)
     def point(self, key):
-        """The index, in ctrl, of the control point a variable moves (d1 and w23: P2, the first of the pair)."""
+        """The index, in ctrl, of the control point a variable moves (d1 and w23: P2, the first of the pair;
+        start: P1, end: P7)."""
         m = len(self.a)
+        if key == "start":
+            return 0
+        if key == "end":
+            return m + 6 + len(self.b)
         if key in self.KEYS:
             return {"v1": 0, "d1": m + 1, "w23": m + 1, "u4": m + 3, "v4": m + 3, "d2": m + 4, "w56": m + 4,
                     "v7": m + 6 + len(self.b)}[key]
@@ -713,10 +940,15 @@ class TwoSegmentCurve:
         return int(key[2:]) if key[1] == "a" else m + 5 + int(key[2:])
 
     def moves(self):
-        """For each control point of ctrl, the variables that place it."""
-        return ([("v1",)] + [(f"da{k}", f"va{k}") for k in range(1, len(self.a) + 1)]
+        """For each control point of ctrl, the variables that place it (a pinned end: start or end; the point on
+        its tangent: its fraction)."""
+        has_s, has_e = pins_of(self)
+        m, n = len(self.a), len(self.b)
+        return ([("start",) if has_s else ("v1",)]
+                + [(f"da{k}",) if k == 1 and has_s else (f"da{k}", f"va{k}") for k in range(1, m + 1)]
                 + [("d1", "w23"), ("d1", "w23"), ("u4", "v4"), ("d2", "w56"), ("d2", "w56")]
-                + [(f"db{k}", f"vb{k}") for k in range(1, len(self.b) + 1)] + [("v7",)])
+                + [(f"db{k}",) if k == n and has_e else (f"db{k}", f"vb{k}") for k in range(1, n + 1)]
+                + [("end",) if has_e else ("v7",)])
 
     def names(self):
         """For each control point of ctrl its name in a plot (None for the second of a pair)."""
@@ -752,6 +984,9 @@ class FileCurve:
     def get(self, key):
         raise KeyError(f"a distribution as the file has it has no variable {key}")
 
+    def with_keys(self, vals):
+        return self
+
     def key(self):
         return (0, np.asarray(self.r, dtype=float).tobytes(), np.asarray(self.v, dtype=float).tobytes())
 
@@ -783,13 +1018,21 @@ CURVE_TYPES = {1: BladeCurve, 2: TwoSegmentCurve}
 def curve_at(curve, r0, r1, r):
     """A curve's values at the r/R in r (clipped to [r0, r1]), any array shape:
     each segment is solved for the parameter where it passes r (a FileCurve:
-    its spline)."""
+    its spline; a pinned end: the original beyond it)."""
     r = np.clip(np.asarray(r, dtype=float), r0, r1)
     if curve.segments == 0:
         return np.asarray(curve.prop(r0, r1)(r), dtype=float).reshape(r.shape)
     flat = r.ravel()
     out = np.empty(flat.size)
     left = np.ones(flat.size, dtype=bool)
+    if any(pins_of(curve)):                          # the original below start and above end
+        rs, re = curve.span(r0, r1)
+        orig = (flat < rs) if curve.start is not None else np.zeros(flat.size, dtype=bool)
+        if curve.end is not None:
+            orig |= flat > re
+        if orig.any():
+            out[orig] = np.asarray(curve.orig.prop(r0, r1)(flat[orig]), dtype=float)
+        left &= ~orig
     segs = curve.beziers(r0, r1)
     for i, b in enumerate(segs):
         m = left if i == len(segs) - 1 else left & (flat <= b.ctrl[-1, 0])
@@ -797,6 +1040,31 @@ def curve_at(curve, r0, r1, r):
             out[m] = b.at(np.clip(flat[m], b.ctrl[0, 0], b.ctrl[-1, 0]))[:, 1]
         left &= ~m
     return out.reshape(r.shape)
+
+
+def _pinned_prop(curve, r0, r1, samples):
+    """The property function of a curve with pinned ends: the original's own spline (FileCurve.prop, continued
+    linearly beyond the blade) below start and above end, between them the cubic spline through the curve's
+    samples at N_SAMPLES evenly spaced r/R from P1 to P7 (continued linearly beyond an end that is not
+    pinned); any array shape."""
+    rs, re = curve.span(r0, r1)
+    orig = curve.orig.prop(r0, r1)
+    if not re > rs:                                  # pinned ends that cross: the original everywhere
+        return orig
+    bez = _extended(CubicSpline(np.linspace(rs, re, N_SAMPLES), samples), rs, re)
+    has_s, has_e = pins_of(curve)
+
+    def fn(r):
+        a = np.asarray(r, dtype=float)
+        if a.size == 1:                              # single values by the million (BladeSurface, the grids)
+            x = float(a.reshape(-1)[0])
+            v = float(orig(x) if (has_s and x < rs) or (has_e and x > re) else bez(x))
+            return np.full(a.shape, v) if a.ndim else np.float64(v)
+        out = np.asarray(bez(a), dtype=float)
+        lo = (a < rs) if has_s else np.zeros(a.shape, dtype=bool)
+        hi = (a > re) if has_e else np.zeros(a.shape, dtype=bool)
+        return np.where(lo | hi, orig(a), out) if np.any(lo | hi) else out
+    return fn
 
 
 @dataclass
@@ -887,6 +1155,9 @@ class BladeDesign:
         if fn is None:
             if cu.segments == 0:                    # as the file has it: its own spline
                 fn = cu.prop(self.r0, self.r1)
+            elif any(pins_of(cu)):                  # the original beyond a pinned end, its own spline there
+                fn = _pinned_prop(cu, self.r0, self.r1, self.at(name, np.linspace(*cu.span(self.r0, self.r1),
+                                                                                      N_SAMPLES)))
             else:
                 rr = np.linspace(self.r0, self.r1, N_SAMPLES)
                 fn = _extended(CubicSpline(rr, self.at(name, rr)), self.r0, self.r1)
@@ -906,20 +1177,49 @@ class BladeDesign:
         return {c: self.at(c, r) for c in CURVES}
 
 
-def _fit_positions(r, v, r0, r1, order, u_starts):
+def _held_values(x, r0, r1, n, held, tangents=(True, True)):
+    """{index: value} of the control values a curve's pinned ends fix, for control points at the r/R x (P1 at r0,
+    the last at r1, n values in all, the point on each tangent next to its end): held = (at start, at end), each
+    None or the original's (value, slope) there; tangents: is the point on that end's tangent there (else the
+    end's value alone: a 2-segment curve's first search, before its points are added)."""
+    out = {}
+    hs, he = held or (None, None)
+    if hs is not None:
+        out[0] = hs[0]
+        if tangents[0]:
+            out[1] = hs[0] + hs[1] * (x[1] - r0)
+    if he is not None:
+        out[n - 1] = he[0]
+        if tangents[1]:
+            out[n - 2] = he[0] + he[1] * (x[-2] - r1)
+    return out
+
+
+def _fit_positions(r, v, r0, r1, order, u_starts, held=None):
     """Least-squares control values for each start's positions, then the
-    positions themselves by least squares (bounded fractions d); the best."""
+    positions themselves by least squares (bounded fractions d); the best.
+    held: the values pinned ends fix (_held_values); the points on their
+    tangents then keep PIN_GAP of their stretch from the ends."""
     def solve(d):
         pos = r0 + positions_from_fractions(d) * (r1 - r0)
-        vals, res = fit_values(pos, r, v)
+        vals, res = fit_values(pos, r, v, pinned=_held_values(pos, r0, r1, order + 1, held) if held else None)
         return vals, res
+    bounds = D_BOUNDS
+    if held and order > 1:                       # the points on the tangents not on top of their ends
+        lo, hi = np.full(order - 1, D_BOUNDS[0]), np.full(order - 1, D_BOUNDS[1])
+        if held[0] is not None:
+            lo[0] = PIN_GAP
+        if held[1] is not None:
+            hi[-1] = 1.0 - PIN_GAP
+        bounds = (lo, hi)
     best = None
     for u0 in u_starts:
-        d0 = np.clip(fractions_from_positions(u0), D_BOUNDS[0], D_BOUNDS[1])
+        d0 = np.clip(fractions_from_positions(u0), bounds[0], bounds[1])
         if order > 1:
-            sol = least_squares(lambda d: solve(d)[1], d0, bounds=D_BOUNDS, xtol=1e-12, ftol=1e-12,
+            sol = least_squares(lambda d: solve(d)[1], d0, bounds=bounds, xtol=1e-12, ftol=1e-12,
                                 gtol=1e-12, max_nfev=200 * order)
-            d0 = np.clip(sol.x, D_BOUNDS[0] + 1e-9, D_BOUNDS[1] - 1e-9)    # u -> d round-off stays inside
+            d0 = np.clip(sol.x, np.asarray(bounds[0]) + 1e-9, np.asarray(bounds[1]) - 1e-9)   # u -> d round-off
+                                                                                               # stays inside
         vals, res = solve(d0)
         sse = float(np.sum(res ** 2))
         if best is None or sse < best[0]:
@@ -927,16 +1227,19 @@ def _fit_positions(r, v, r0, r1, order, u_starts):
     return best[1], best[2], best[3]
 
 
-def fit_curve(r, v, r0, r1, order):
+def fit_curve(r, v, r0, r1, order, held=None):
     """A 1-segment curve of the given order through the data (r, v): positions
     and values by least squares, from four starts (evenly spaced, clustered at
-    both ends, at the tip, at the root). Returns (curve, residuals at the data)."""
+    both ends, at the tip, at the root). held = (at r0, at r1), each None or a
+    (value, slope) the curve takes there: C0 that value and C1 on that
+    tangent (Cm and C(m-1) at r1). Returns (curve, residuals at the data)."""
     order = int(order)
     if order < 1:
         raise ValueError("a curve needs at least 2 control points")
     k = np.arange(order + 1) / order
     starts = [k, 0.5 * (1.0 - np.cos(np.pi * k)), np.sin(0.5 * np.pi * k), 1.0 - np.cos(0.5 * np.pi * k)]
-    u, vals, res = _fit_positions(np.asarray(r, dtype=float), np.asarray(v, dtype=float), r0, r1, order, starts)
+    u, vals, res = _fit_positions(np.asarray(r, dtype=float), np.asarray(v, dtype=float), r0, r1, order, starts,
+                                  held if held and any(h is not None for h in held) else None)
     return BladeCurve(u, vals), res
 
 
@@ -963,7 +1266,22 @@ def _even_fractions(k):
     return [1.0 / (k + 1 - i) for i in range(k)]
 
 
-def fit_two_segment(r, v, r0, r1, added=(0, 0)):
+def _lstsq_held(a, v, held):
+    """The values x of least |a x - v| with x[k] = held[k] for the keys of held: (x, a x - v)."""
+    if not held:
+        x = np.linalg.lstsq(a, v, rcond=None)[0]
+        return x, a @ x - v
+    x = np.zeros(a.shape[1])
+    fixed = sorted(held)
+    free = [k for k in range(a.shape[1]) if k not in held]
+    for k in fixed:
+        x[k] = held[k]
+    if free:
+        x[free] = np.linalg.lstsq(a[:, free], v - a[:, fixed] @ x[fixed], rcond=None)[0]
+    return x, a @ x - v
+
+
+def fit_two_segment(r, v, r0, r1, added=(0, 0), held=None):
     """A 2-segment curve through the data (r, v): u4, d1, d2 and the weights by
     bounded least squares from four starts (P4 at the data's largest departure
     from the line through its ends or at mid-span; weights 0.4 or 1), the values
@@ -971,16 +1289,27 @@ def fit_two_segment(r, v, r0, r1, added=(0, 0)):
     and n control points added to its segments (TwoSegmentCurve.a, .b), their
     position fractions searched with the others, from the fits with none added
     and the points placed evenly, and their values found with the others'.
-    Returns (curve, residuals at the data)."""
+    held = (at r0, at r1), each None or a (value, slope) the curve takes
+    there: P1 that value and A1 on that tangent (P7 and the last B at r1;
+    their segments need the point added). Returns (curve, residuals at the
+    data)."""
     r, v = np.asarray(r, dtype=float), np.asarray(v, dtype=float)
     m, n = (int(q) for q in added)
+    held = held if held and any(h is not None for h in held) else None
+    if held and ((held[0] is not None and not m) or (held[1] is not None and not n)):
+        raise ValueError("a pinned end needs a point added to its segment (the point on the original's tangent)")
     lo = [SEG_U_BOUNDS[0], SEG_D_BOUNDS[0], SEG_D_BOUNDS[0], SEG_W_BOUNDS[0], SEG_W_BOUNDS[0]]
     hi = [SEG_U_BOUNDS[1], SEG_D_BOUNDS[1], SEG_D_BOUNDS[1], SEG_W_BOUNDS[1], SEG_W_BOUNDS[1]]
 
     def solve(p):
-        a = _two_segment_basis(r, r0, r1, *p[:5], p[5:5 + m], p[5 + m:])
-        vals = np.linalg.lstsq(a, v, rcond=None)[0]
-        return vals, a @ vals - v
+        da, db = p[5:5 + m], p[5 + m:]
+        a = _two_segment_basis(r, r0, r1, *p[:5], da, db)
+        fix = None
+        if held:                                 # the first search, with no point added yet: the ends' values
+            cu = TwoSegmentCurve(0.0, p[1], p[3], p[0], 0.0, p[2], p[4], 0.0, tuple((d, 0.0) for d in da),
+                                 tuple((d, 0.0) for d in db))
+            fix = _held_values(cu.ctrl(r0, r1)[:, 0], r0, r1, 3 + len(da) + len(db), held, (len(da) > 0, len(db) > 0))
+        return _lstsq_held(a, v, fix)
     i = int(np.argmax(np.abs(v - np.interp(r, [r[0], r[-1]], [v[0], v[-1]]))))
     u_ext = float(np.clip((r[i] - r0) / (r1 - r0), 0.05, 0.95))
     found = []
@@ -997,6 +1326,10 @@ def fit_two_segment(r, v, r0, r1, added=(0, 0)):
             if len(starts) < 2 and all(np.abs(q[1] - s).max() > 1e-3 for s in starts):
                 starts.append(q[1])
         lo, hi = lo + [D_BOUNDS[0]] * (m + n), hi + [D_BOUNDS[1]] * (m + n)
+        if held and held[0] is not None:         # the points on the tangents not on top of their ends
+            lo[5] = PIN_GAP
+        if held and held[1] is not None:
+            hi[-1] = 1.0 - PIN_GAP
         d0 = _even_fractions(m) + _even_fractions(n)
         best = None
         for p0 in starts:
@@ -1013,17 +1346,58 @@ def fit_two_segment(r, v, r0, r1, added=(0, 0)):
     return cu.with_values(vals), res
 
 
-def fit_form(r, v, r0, r1, segments, order=DEFAULT_ORDER):
+def fit_form(r, v, r0, r1, segments, order=DEFAULT_ORDER, held=None):
     """fit_two_segment (segments 2; order a pair, the two segments' orders: with control points added to them,
     added_points), fit_curve of the order (segments 1), or the data as it is (segments 0: a FileCurve through
-    it)."""
+    it). held: the values and slopes the curve takes at r0 and r1 (pinned ends; fit_pinned)."""
     if int(segments) == 0:
         return FileCurve(np.array(r, dtype=float), np.array(v, dtype=float)), np.zeros(len(r))
     if int(segments) == 2:
-        return fit_two_segment(r, v, r0, r1, added_points(order))
+        return fit_two_segment(r, v, r0, r1, added_points(order), held)
     if int(segments) != 1:
         raise ValueError("a curve has 1 or 2 segments")
-    return fit_curve(r, v, r0, r1, order)
+    return fit_curve(r, v, r0, r1, order, held)
+
+
+def pinned_order(segments, order, start, end):
+    """The order a curve of the form needs for its pinned ends: 2 segments a point added to each segment with a
+    pinned end (the point on the original's tangent); 1 segment 3 control points with one end pinned, 4 with
+    both. Unchanged when it has them."""
+    if int(segments) == 2:
+        m, n = added_points(order)
+        return two_segment_order(max(m, 1) if start is not None else m, max(n, 1) if end is not None else n)
+    if int(segments) == 1:
+        return max(int(order), 1 + int(start is not None) + int(end is not None))
+    return order
+
+
+def fit_pinned(r, v, r0, r1, segments, order, orig, start=None, end=None):
+    """A curve of the form (segments 1 or 2, order) with pinned ends through the data (r, v) on the span r0 ..
+    r1: P1 (C0) on the original orig (a FileCurve, rows on its own span, carried onto r0 .. r1 as FileCurve
+    does) at its r/R start, the curve leaving it along its tangent there; P7 (Cm) the same at end; the
+    original beyond them. The data between the two ends are fitted (the order raised as pinned_order needs:
+    a point added to a pinned end's segment, one more control point per pinned end). No end pinned: fit_form.
+    Returns (curve, residuals at the data)."""
+    r, v = np.asarray(r, dtype=float), np.asarray(v, dtype=float)
+    if start is None and end is None:
+        return fit_form(r, v, r0, r1, segments, order)
+    if orig is None:
+        raise ValueError("a pinned end needs the original it follows")
+    order = pinned_order(segments, order, start, end)
+    tmpl = BladeCurve(np.zeros(2), np.zeros(2), start, end, orig)
+    tmpl.start, tmpl.end = _pin_ends(tmpl, start is not None, end is not None)
+    rs, re = _pin_span(tmpl, r0, r1)
+    if not re > rs:
+        raise ValueError(f"the pinned start (r/R {tmpl.start:g}) must lie below the pinned end (r/R {tmpl.end:g})")
+    cs = CubicSpline(orig.radii(r0, r1), np.asarray(orig.v, dtype=float))
+    held = tuple(None if x is None else (float(cs(q)), float(cs(q, 1)))
+                 for x, q in ((tmpl.start, rs), (tmpl.end, re)))
+    inside = (r >= rs - 1e-12) & (r <= re + 1e-12)
+    if inside.sum() < 2:
+        raise ValueError(f"no data between the pinned ends (r/R {rs:.4g} .. {re:.4g}) to fit")
+    cu, _ = fit_form(r[inside], v[inside], rs, re, segments, order, held)
+    cu = dataclasses.replace(cu, start=tmpl.start, end=tmpl.end, orig=orig).pinned()
+    return cu, curve_at(cu, r0, r1, r) - v
 
 
 def fit_design(params, orders=None, segments=None):
@@ -1049,34 +1423,70 @@ def fit_design(params, orders=None, segments=None):
                        params.hub_base, params.hub_top, params.hub_x), res
 
 
-def refit_curve(design, name, order=None, segments=None, n_samples=None):
+KEEP = "keep"                     # refit_curve, refit_to_file: the curve's own pinned ends
+
+
+def _pins_given(cur, pins):
+    """(start, end, orig) of a refit: the curve's own (KEEP), none (None) or those given."""
+    if pins is None:
+        return None, None, None
+    if isinstance(pins, str) and pins == KEEP:
+        return getattr(cur, "start", None), getattr(cur, "end", None), getattr(cur, "orig", None)
+    start, end, orig = pins
+    return start, end, orig
+
+
+def refit_curve(design, name, order=None, segments=None, n_samples=None, pins=KEEP):
     """The design with curve `name` fitted again to its present shape: in
     another form (segments 1 or 2) or at another order (1 segment: its order;
     2 segments: a pair, its segments' orders with control points added to
     them, added_points; default: the curve's own while its form stays, else
-    DEFAULT_ORDER, which for 2 segments is the form's own points)."""
+    DEFAULT_ORDER, which for 2 segments is the form's own points). pins: the
+    pinned ends, (start, end, orig) as fit_pinned takes them, the curve's own
+    (KEEP, the default) or none (None); the order raised as they need it."""
     cur = design.curves[name]
     seg = cur.segments if segments is None else int(segments)
     if seg == 0:
         raise ValueError("the file's own distribution comes from the parameter file: refit_to_file")
     if order is None:
         order = cur.order if cur.segments == seg else DEFAULT_ORDER
-    n = n_samples or (121 if seg == 2 else 401)
-    rr = np.linspace(design.r0, design.r1, n)
+    start, end, orig = _pins_given(cur, pins)
     out = design.copy()
-    out.curves[name], _ = fit_form(rr, design.at(name, rr), design.r0, design.r1, seg, order)
+    if start is None and end is None:
+        n = n_samples or (121 if seg == 2 else 401)
+        rr = np.linspace(design.r0, design.r1, n)
+        out.curves[name], _ = fit_form(rr, design.at(name, rr), design.r0, design.r1, seg, order)
+        return out
+    rr = _pinned_samples(orig, start, end, design.r0, design.r1, n_samples or (121 if seg == 2 else 401))
+    out.curves[name], _ = fit_pinned(rr, design.at(name, rr), design.r0, design.r1, seg, order, orig, start, end)
     return out
 
 
-def refit_to_file(params, design, name, segments, order=DEFAULT_ORDER):
+def _pinned_samples(orig, start, end, r0, r1, n):
+    """n evenly spaced r/R from a pinned start to a pinned end (the span's ends where not pinned) on r0 .. r1."""
+    tmpl = BladeCurve(np.zeros(2), np.zeros(2), start, end, orig)
+    tmpl.start, tmpl.end = _pin_ends(tmpl, start is not None, end is not None)
+    rs, re = _pin_span(tmpl, r0, r1)
+    return np.linspace(rs, re, n) if re > rs else np.array([r0, r1])
+
+
+def refit_to_file(params, design, name, segments, order=DEFAULT_ORDER, pins=KEEP):
     """The design with curve `name` fitted again to the parameter file's rows,
     as segments (1: of the order) segments, or as the file has it (segments
     0); the file's span mapped onto the design's (fractions of the span, as a
-    change of the radii does)."""
+    change of the radii does). pins: the pinned ends (refit_curve; none for
+    segments 0): the curve then fitted to the file's spline between them,
+    evenly sampled (121 points for 2 segments, 401 for 1)."""
     r, vals = params.rows()
     rd = design.r0 + (r - r[0]) / (r[-1] - r[0]) * (design.r1 - design.r0)
     out = design.copy()
-    out.curves[name], _ = fit_form(rd, vals[name], design.r0, design.r1, segments, order)
+    start, end, orig = _pins_given(design.curves[name], pins) if int(segments) else (None, None, None)
+    if start is None and end is None:
+        out.curves[name], _ = fit_form(rd, vals[name], design.r0, design.r1, segments, order)
+        return out
+    rr = _pinned_samples(orig, start, end, design.r0, design.r1, 121 if int(segments) == 2 else 401)
+    vv = CubicSpline(rd, vals[name])(rr)
+    out.curves[name], _ = fit_pinned(rr, vv, design.r0, design.r1, segments, order, orig, start, end)
     return out
 
 
@@ -1132,6 +1542,19 @@ def default_bounds(params, design):
     if design.hub_cone:
         x, h = float(design.hub_x), 0.5 * float(design.hub_height)
         b["hub_x"] = (float(np.floor((x - h) * 1000.0) / 1000.0), float(np.ceil((x + h) * 1000.0) / 1000.0))
+    for c in CURVES:                                            # pinned ends: start in the inner half of the
+        cu = design.curves[c]                                   # original's span, end in the outer half
+        if not any(pins_of(cu)):
+            continue
+        o0, o1 = float(cu.orig.r[0]), float(cu.orig.r[-1])
+        mid = round(o0 + 0.5 * (o1 - o0), 4)
+        near = (f"{c}.da1", f"{c}.db{len(cu.b)}") if cu.segments == 2 else (f"{c}.d1", f"{c}.d{cu.order - 1}")
+        if cu.start is not None:                                # and the points on their tangents PIN_GAP of
+            b[f"{c}.start"] = (o0, max(mid, float(cu.start)))   # their stretch away from them at least
+            b[near[0]] = (PIN_GAP, D_BOUNDS[1])
+        if cu.end is not None:
+            b[f"{c}.end"] = (min(mid, float(cu.end)), o1)
+            b[near[1]] = (D_BOUNDS[0], 1.0 - PIN_GAP)
     return b
 
 
@@ -1145,9 +1568,12 @@ class BladeSpace(REL.SpaceRelations):
     w23, u4, v4, d2, w56, v7, and for each control point added to a segment
     its fraction and its value, da1, va1 .. after v1 and db1, vb1 .. before v7
     (TwoSegmentCurve.keys_of); a distribution as the file has it (FileCurve)
-    none. Names "radius", "pitch.d1", "pitch.v0", ... The curves' forms
+    none; a curve with pinned ends start and end (r/R on the original, where
+    it leaves and rejoins it) in the place of the values that follow the
+    original. Names "radius", "pitch.d1", "pitch.v0", ... The curves' forms
     (segments, order; 0 the file's; a 2-segment curve with points added: the
-    pair of its segments' orders) are the design's.
+    pair of its segments' orders; pinned ends and their original) are the
+    design's.
 
     bounds   overrides of default_bounds by group ("d", "seg.d", "seg.u",
              "seg.w"), curve ("pitch": its values; "pitch.d", "pitch.u",
@@ -1177,6 +1603,7 @@ class BladeSpace(REL.SpaceRelations):
         self._hub_kept = design.hub_front + self._hub_share * float(design.hub_height)    # the point the hub keeps
         self.forms = {c: (design.curves[c].segments, design.curves[c].order) for c in CURVES}
         self.file_curves = {c: design.curves[c] for c in CURVES if design.curves[c].segments == 0}
+        self.templates = {c: design.curves[c] for c in CURVES}     # each curve's form: orders, pinned ends, original
         b = {**default_bounds(params, design), **(bounds or {})}
         self._slots = [(None, g) for g in design.hub_slots()]
         for c in CURVES:
@@ -1224,8 +1651,8 @@ class BladeSpace(REL.SpaceRelations):
             if seg == 0:
                 curves[c] = self.file_curves[c]
                 continue
-            cls = CURVE_TYPES[seg]
-            curves[c] = cls.from_keys({k: vals[f"{c}.{k}"] for k in cls.keys_of(order)}, order)
+            tmpl = self.templates[c]
+            curves[c] = tmpl.with_keys({k: vals[f"{c}.{k}"] for k in tmpl.keys()})
         height = vals["hub_height"]
         if "hub_x" in vals and "hub_x" not in self.fixed:     # the cone's base x a variable: as given
             x = vals["hub_x"]
@@ -1370,10 +1797,30 @@ def _component_curve(comp, c, form, n, r, v, segments=None, orders=None, vary=No
                 added_points(order)
             except ValueError as exc:
                 raise ValueError(f"{comp.path}: the {c} curve: {exc}") from None
-    keys = CURVE_TYPES[seg].keys_of(order) if seg else []
+    has_s, has_e = (seg in (1, 2) and f"{c}.{k}" in comp.vars for k in PIN_KEYS)
+    orig = None
+    if has_s or has_e:                                          # pinned ends: the original they follow
+        if c not in comp.originals:
+            raise ValueError(f"{comp.path}: the {c} curve has a pinned end ({c}.{'start' if has_s else 'end'}) but "
+                             f"no '# original {c}' lines (its values at the table's rows)")
+        ov = np.asarray(comp.originals[c], dtype=float)
+        if len(ov) != len(r):
+            raise ValueError(f"{comp.path}: the original of {c} has {len(ov)} values for the table's {len(r)} rows")
+        orig = FileCurve(np.array(r, dtype=float), ov)
+    elif c in comp.originals:
+        raise ValueError(f"{comp.path}: '# original {c}' lines, but the {c} curve has no pinned end ({c}.start, "
+                         f"{c}.end): delete them, or give it one")
+    try:
+        keys = CURVE_TYPES[seg].keys_of(order, has_s, has_e) if seg else []
+    except ValueError as exc:
+        raise ValueError(f"{comp.path}: the {c} curve: {exc}") from None
     given = [k for k in keys if f"{c}.{k}" in comp.vars]
     stray = [q for q in comp.vars if q.startswith(c + ".") and q.split(".", 1)[1] not in keys]
     if stray:
+        follow = [q for q in stray if q in _follows(c, seg, order, has_s, has_e)]
+        if follow:
+            raise ValueError(f"{comp.path}: {', '.join(follow)}: no variables of the {c} curve, whose pinned end "
+                             f"fixes them (on the original and its tangent); delete those var lines")
         raise ValueError(f"{comp.path}: {', '.join(stray)}: not variables of a {XF.FORM_OF[seg]} {c} curve"
                          + (f" of {order + 1} points" if seg == 1 else
                             f" of {order[0] + 1} and {order[1] + 1} points" if np.ndim(order) else ""))
@@ -1381,8 +1828,18 @@ def _component_curve(comp, c, form, n, r, v, segments=None, orders=None, vary=No
         raise ValueError(f"{comp.path}: the {c} curve has var lines for some of its variables only; missing: "
                          + ", ".join(f"{c}.{k}" for k in keys if k not in given))
     if given:
-        return CURVE_TYPES[seg].from_keys({k: comp.vars[f"{c}.{k}"].value for k in keys}, order), True
+        return CURVE_TYPES[seg].from_keys({k: comp.vars[f"{c}.{k}"].value for k in keys}, order, orig), True
     return fit_form(r, v, r[0], r[-1], seg, order)[0], False
+
+
+def _follows(c, seg, order, has_s, has_e):
+    """The names of the values a curve's pinned ends fix (no variables then)."""
+    if seg == 2:
+        n = added_points(order)[1]
+        keys = (["v1", "va1"] if has_s else []) + (["v7", f"vb{n}"] if has_e else [])
+    else:
+        keys = (["v0", "v1"] if has_s else []) + ([f"v{order}", f"v{order - 1}"] if has_e else [])
+    return [f"{c}.{k}" for k in keys]
 
 
 def check_columns(comp, design, exact, columns, position, at, from_root=()):
@@ -1493,6 +1950,34 @@ def load_component(path, orders=None, segments=None, free=None):
     return XF.Loaded("blade", params, design, space, settings, comp.name, list(comp.notes), extra)
 
 
+def _pins_on_span(design, rows):
+    """(design, {curve: map}) for writing: each curve with pinned ends with its original at the table's rows (the
+    parameter file's rows from the root, carried onto the design's span) and its start and end r/R on that span,
+    the same curve; map carries an r/R of the original's own span onto it (the identity, and no entry, when the
+    spans are the same). An original on other rows is first taken at the file's rows (its spline)."""
+    out, carried = design, {}
+    for c in CURVES:
+        cu = design.curves[c]
+        if not any(pins_of(cu)):
+            continue
+        o = cu.orig
+        if len(o.r) != len(rows):                # another table's rows: the original's spline at these
+            o = FileCurve(np.array(rows, dtype=float), CubicSpline(o.radii(rows[0], rows[-1]), o.v)(rows))
+        o0, o1, r0, r1 = float(cu.orig.r[0]), float(cu.orig.r[-1]), design.r0, design.r1   # start's own span
+        same = o0 == r0 and o1 == r1
+        if o is cu.orig and same:
+            continue
+        rs, re = cu.span(r0, r1)
+        if out is design:
+            out = design.copy()
+        out.curves[c] = dataclasses.replace(cu, start=None if cu.start is None else rs,
+                                            end=None if cu.end is None else re,
+                                            orig=FileCurve(o.radii(r0, r1), np.asarray(o.v, dtype=float)))
+        if not same:
+            carried[c] = (lambda x, o0=o0, o1=o1, r0=r0, r1=r1: r0 + (float(x) - o0) / (o1 - o0) * (r1 - r0))
+    return out, carried
+
+
 def write_component(path, params, design, space, settings=None, name=None, notes=(), extra=None):
     """Write the design as a component file, which load_component reads back exactly: the geometry (the
     design's D, root r/R and hub height; the blades, the section and extra of params), the settings
@@ -1515,8 +2000,18 @@ def write_component(path, params, design, space, settings=None, name=None, notes
     for c in CURVES:
         cu = design.curves[c]
         comp.curves[c] = (XF.FORM_OF[cu.segments], form_points(cu))
-    comp.vars = XF.vars_of(space, design)
     r, _ = params.rows()
+    design, carried = _pins_on_span(design, r)   # pinned ends: start, end and the original on the table's rows
+    comp.vars = XF.vars_of(space, design)
+    for c, f in carried.items():                 # their bounds too (numbers; a dependent bound's expression stays)
+        for k in PIN_KEYS:
+            q = comp.vars.get(f"{c}.{k}")
+            if q is not None:
+                q.lo, q.hi = (q.lo if q.lo_expr else f(q.lo)), (q.hi if q.hi_expr else f(q.hi))
+    for c in CURVES:                             # the originals' values at the table's rows
+        cu = design.curves[c]
+        if any(pins_of(cu)):
+            comp.originals[c] = np.asarray(cu.orig.v, dtype=float)
     rn = design.r0 + (r - r[0]) / (r[-1] - r[0]) * (design.r1 - design.r0)
     rn = np.round(rn, XF.DECIMALS["blade"])      # the rows as written, so the values are the curves' there
     v = design.values(rn)
@@ -1800,14 +2295,18 @@ def design_checks(design, params, clearance_mm=CLEARANCE_MM, points=None, gap_mm
     a hub too short for the blade root; a conic hub that does not reach under
     the whole root, or the section the blade ends on inside it not inside the
     hub; chord, thickness or pitch not positive down to that section; the
-    blades' roots overlapping on the hub). The warning: blades closer than
+    blades' roots overlapping on the hub); a curve whose pinned start does not
+    lie below its pinned end. The warning: blades closer than
     clearance_mm (the MSc check), so neighbouring blades interfere; the design
     tool still builds the CAD then. points (blade_points at x_blade_new's
     stations) and gap_mm save computing them again."""
     if not 0.0 < design.r0 < 0.9 * design.r1:
         return [f"hub radius {design.hub_radius:.4g} m: it must lie between 0 and 90 % of the blade radius "
                 f"({design.radius:.4g} m)"], []
-    out = []
+    out = [f"{c}: its pinned start (r/R {cu.start:.4g}) does not lie below its pinned end (r/R {cu.end:.4g})"
+           for c, cu in design.curves.items() if all(pins_of(cu)) and not cu.start < cu.end]
+    if out:
+        return out, []
     rr = np.linspace(design.r0, design.r0 + 0.999 * (design.r1 - design.r0), 400)
     for c in ("chord", "thickness", "pitch"):
         v = design.prop(c)(rr)

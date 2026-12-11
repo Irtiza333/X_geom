@@ -20,6 +20,15 @@ segments (set_segments):
     free points between the root and P2 = P3 (A1 ..) or between P5 = P6 and
     the tip (B1 ..), each with a position fraction and a value (da1, va1, ..;
     db1, vb1, ..); the form's own points stay (blade_modify.TwoSegmentCurve).
+Pinned ends (11 Dec 2026; set_pins): a curve's first control point (P1, C0)
+may sit on the original (the parameter file's table) at r/R start, the curve
+leaving it along its tangent there and the original below it, and its last
+(P7, Cm) at end, the original above it: a blade frozen to its original near
+the hub (or the tip) while the rest changes. The point next to a pinned end
+lies on the original's tangent (A1 or the last B, added to a 2-segment curve
+when it has none; C1, C(m-1)); start and end are variables, held to start
+with, typed (typed: no slider; each fits the curve again over its new span,
+_refit); the values the ends fix are rows of kind 'follows'.
 Each is a design variable or held, and independent or dependent on others
 through a relation (xgeom_relations.AdapterRelations: relation, set_relation,
 limits; the dependent ones follow when the others move). A change of either
@@ -124,19 +133,20 @@ class BladeAdapter(REL.AdapterRelations):
 
     def reset(self):
         """Every variable back to the value the file gives (the design as it was loaded), whatever was moved
-        since. The curves keep the forms they have now: one whose form (segments, control points) was changed
-        since the file was read is fitted to the file's table again in its present form, as a change of form
-        fits it; a hub of another shape than the file's starts again as set_hub_shape gives it. Bounds, free
-        flags and relations stay as they are (the dependent variables follow), so a value may then lie outside
-        bounds narrowed since. Returns what was done, for the status bar."""
+        since. The curves keep the forms they have now: one whose form (segments, control points, pinned ends)
+        was changed since the file was read is fitted to the file's table again in its present form, as a
+        change of form fits it; a hub of another shape than the file's starts again as set_hub_shape gives it.
+        Bounds, free flags and relations stay as they are (the dependent variables follow), so a value may then
+        lie outside bounds narrowed since. Returns what was done, for the status bar."""
         d = self._loaded.copy()
         if d.hub_shape != self.design.hub_shape:
             d = d.with_hub(self.design.hub_shape)
         refitted = []
         for c in BM.CURVES:
             cur, old = self.design.curves[c], d.curves[c]
-            if (cur.segments, cur.order) != (old.segments, old.order):
-                d = BM.refit_to_file(self.params, d, c, cur.segments, cur.order)
+            if (cur.segments, cur.order, BM.pins_of(cur)) != (old.segments, old.order, BM.pins_of(old)):
+                d = BM.refit_to_file(self.params, d, c, cur.segments, cur.order,
+                                     pins=(cur.start, cur.end, cur.orig) if any(BM.pins_of(cur)) else None)
                 refitted.append(c)
         self.design = d
         self.as_fitted = set(BM.CURVES)
@@ -172,7 +182,8 @@ class BladeAdapter(REL.AdapterRelations):
         then follow (xgeom_relations)."""
         full = BM.BladeSpace(self.params, self.design, bounds=BM.vary_bounds(self.params))
         free0 = self._free0()
-        self.meta = {n: self.meta.get(n, {"lo": float(lo), "hi": float(hi), "free": n.split(".")[0] in free0})
+        self.meta = {n: self.meta.get(n, {"lo": float(lo), "hi": float(hi),        # a pinned end starts held
+                                          "free": n.split(".")[0] in free0 and n.split(".")[-1] not in BM.PIN_KEYS})
                      for n, (lo, hi) in zip(full.all_names, full.all_bounds)}
         self.space = BM.BladeSpace(self.params, self.design,
                                    bounds={n: (m["lo"], m["hi"]) for n, m in self.meta.items()},
@@ -189,7 +200,11 @@ class BladeAdapter(REL.AdapterRelations):
     def set(self, name, value):
         """Set one variable; returns the value used (kept inside its limits: its bounds and, a dependent
         variable, its relations). The variables that depend on it follow; a new hub height moves the end of the
-        hub that hub_extends names (a cone's base x with it, its bounds widened to the mm when it leaves them)."""
+        hub that hub_extends names (a cone's base x with it, its bounds widened to the mm when it leaves them).
+        A pinned end (start, end): set_pins, the curve fitted again over its new span; its bounds widen to take
+        the value (on the original's span)."""
+        if name.split(".")[-1] in BM.PIN_KEYS:
+            return self._set_pin(name, value)
         before = self.design
         vals, value, moved = self._moved(name, value)
         if "hub_x" in vals and name != "hub_x" and "hub_x" not in moved and vals["hub_height"] != before.hub_height:
@@ -221,6 +236,10 @@ class BladeAdapter(REL.AdapterRelations):
             raise ValueError("a position fraction d lies in [0, 1]")
         if key == "u4" and not 0.0 < lo < hi < 1.0:
             raise ValueError("P4's position lies inside the span, (0, 1)")
+        if key in BM.PIN_KEYS:
+            o0, o1 = self.pin_range(name.split(".")[0])
+            if not o0 - 1e-12 <= lo < hi <= o1 + 1e-12:
+                raise ValueError(f"a pinned end lies on the original, r/R {o0:g} .. {o1:g}")
         if key in ("w23", "w56") and lo <= 0.0:
             raise ValueError("a weight is positive")
         keep()                                      # the dependent bounds' expressions (none: numbers)
@@ -234,16 +253,24 @@ class BladeAdapter(REL.AdapterRelations):
     def set_free(self, name, free):
         self.meta[name]["free"] = bool(free)
 
-    def _refit(self, curve, segments, order):
+    def _refit(self, curve, segments, order, pins=BM.KEEP, keep_meta=False):
         """The curve in a new form, its slots renewed (free if any of its slots
         was, or if it was the file's own): fitted to the parameter file while it
         is as fitted to it (no variable of it changed since the file was read),
-        else to its present shape; form 0: the file's own. Returns what was done,
-        for the status bar."""
-        was_free = (self.design.curves[curve].segments == 0
-                    or any(m["free"] for n, m in self.meta.items() if n.startswith(curve + ".")))
+        else to its present shape; form 0: the file's own. pins: its pinned
+        ends, (start, end, original), its own (KEEP) or none (None); the order
+        raised as they need (blade_modify.pinned_order), and their variables
+        keep their bounds, flags and relations. keep_meta: every variable that
+        is still there keeps them too (set_pins: the same form, other ends), the
+        bounds widened to take its new value. Returns what was done, for the
+        status bar."""
+        cur = self.design.curves[curve]
+        was_free = (cur.segments == 0 or any(m["free"] for n, m in self.meta.items()
+                                             if n.startswith(curve + ".") and n.split(".")[-1] not in BM.PIN_KEYS))
         rr = np.linspace(self.design.r0, self.design.r1, 401)
         old = self.design.at(curve, rr)
+        kept = {n: m for n, m in self.meta.items()
+                if n in (f"{curve}.start", f"{curve}.end") or (keep_meta and n.startswith(curve + "."))}
         if segments == 0:
             self.design = BM.refit_to_file(self.params, self.design, curve, 0)
             for n in [n for n in self.meta if n.startswith(curve + ".")]:
@@ -251,21 +278,137 @@ class BladeAdapter(REL.AdapterRelations):
             self.as_fitted.add(curve)
             self._rebuild()
             return "as the parameter file has it (vary N): no design variables"
+        if pins == BM.KEEP:
+            pins = (cur.start, cur.end, cur.orig) if any(BM.pins_of(cur)) else None
+        if pins is not None:
+            order = BM.pinned_order(segments, order, pins[0], pins[1])
         if curve in self.as_fitted:
-            self.design = BM.refit_to_file(self.params, self.design, curve, segments, order)
+            self.design = BM.refit_to_file(self.params, self.design, curve, segments, order, pins=pins)
         else:
-            self.design = BM.refit_curve(self.design, curve, order=order, segments=segments)
+            self.design = BM.refit_curve(self.design, curve, order=order, segments=segments, pins=pins)
         for n in [n for n in self.meta if n.startswith(curve + ".")]:
             del self.meta[n]
         self._rebuild()
+        near = self._tangent_points(curve)              # their places PIN_GAP from the pinned ends at least
         for n, m in self.meta.items():
             if n.startswith(curve + "."):
-                m["free"] = was_free
+                if n in kept:
+                    m.update(kept[n], lo=min(kept[n]["lo"], self.values[n]), hi=max(kept[n]["hi"], self.values[n]))
+                    if n == near[0] and not m.get("lo_expr"):
+                        m["lo"] = max(m["lo"], min(BM.PIN_GAP, self.values[n]))
+                    if n == near[1] and not m.get("hi_expr"):
+                        m["hi"] = min(m["hi"], max(1.0 - BM.PIN_GAP, self.values[n]))
+                elif n.split(".")[-1] not in BM.PIN_KEYS:
+                    m["free"] = was_free
+        self._rebuild()
         if curve in self.as_fitted:
             rel = BM.fit_report(self.params, self.design)[curve][1]
             return f"fitted to the parameter file (largest difference {100 * rel:.2f} % of its range)"
         rel = float(np.abs(self.design.at(curve, rr) - old).max() / max(np.ptp(old), 1e-300))
         return f"fitted to the curve as it was (largest change {100 * rel:.2f} % of its range)"
+
+    # ---------------------------------------------------------------- pinned ends
+    def _tangent_points(self, curve):
+        """The variables that place the points on the pinned ends' tangents: (the start's, the end's), None for
+        an end that is not pinned (A1's da1 and the last B's db, or C1's d1 and C(m-1)'s)."""
+        cu = self.design.curves[curve]
+        s, e = BM.pins_of(cu)
+        if cu.segments == 2:
+            return (f"{curve}.da1" if s else None), (f"{curve}.db{len(cu.b)}" if e else None)
+        if cu.segments == 1:
+            return (f"{curve}.d1" if s else None), (f"{curve}.d{cu.order - 1}" if e else None)
+        return None, None
+
+    def pins(self, curve):
+        """(start, end) of a curve's pinned ends, r/R on the original (None: not pinned; the file's own curve:
+        neither)."""
+        cu = self.design.curves[curve]
+        return getattr(cu, "start", None), getattr(cu, "end", None)
+
+    def pin_points(self, curve):
+        """The names of a curve's first and last control points: P1 and P7, or C0 and Cm (1 segment)."""
+        cu = self.design.curves[curve]
+        return ("P1", "P7") if cu.segments == 2 else ("C0", f"C{cu.order}")
+
+    def _pin_original(self, curve):
+        """The original a curve's pinned ends follow: its own, else the parameter file's rows (its table)."""
+        cu = self.design.curves[curve]
+        if any(BM.pins_of(cu)):
+            return cu.orig
+        r, vals = self.params.rows()
+        return BM.FileCurve(np.array(r, dtype=float), np.array(vals[curve], dtype=float))
+
+    def pin_range(self, curve):
+        """(first, last) r/R of the original's span, where a pinned end may lie (the root and the tip of the
+        file's table)."""
+        o = self._pin_original(curve)
+        return float(o.r[0]), float(o.r[-1])
+
+    def set_pins(self, curve, start, end):
+        """A curve's pinned ends: start, the r/R on the original where its first control point (P1, C0) sits and
+        the curve leaves the original along its tangent (the original below it), end where its last (P7, Cm)
+        rejoins it (the original above it); None: that end not pinned. The original is the parameter file's
+        table (a curve pinned already: its own). A 2-segment curve gets a point added to a pinned end's
+        segment when it has none (A1, or the last B: on the tangent), a 1-segment curve the control points
+        it needs (3 with one end pinned, 4 with both). The curve is fitted again over the span between its
+        ends (_refit: to the file while it is as fitted to it, else to its present shape); start and end are
+        variables, held to start with. Returns what was done, for the status bar."""
+        cu = self.design.curves[curve]
+        if cu.segments == 0:
+            raise ValueError("the file's own distribution is the original everywhere: 1 or 2 segments first")
+        o0, o1 = self.pin_range(curve)
+        vals = []
+        for what, x in (("start", start), ("end", end)):
+            if x is not None:
+                x = float(x)
+                if not o0 - 1e-12 <= x <= o1 + 1e-12:
+                    raise ValueError(f"a pinned {what} lies on the original, r/R {o0:g} .. {o1:g}, not {x:g}")
+                x = min(max(x, o0), o1)
+            vals.append(x)
+        start, end = vals
+        if start is not None and end is not None and not start < end:
+            raise ValueError(f"the pinned start (r/R {start:g}) must lie below the pinned end (r/R {end:g})")
+        if (start, end) == self.pins(curve):
+            return "unchanged"
+        before = (cu.segments, cu.order)
+        pins = None if start is None and end is None else (start, end, self._pin_original(curve))
+        msg = self._refit(curve, cu.segments, cu.order, pins=pins, keep_meta=True)
+        now = self.design.curves[curve]
+        p1, pn = self.pin_points(curve)
+        what = ("; ".join(t for t in (f"{p1} on the original at r/R {start:g}" if start is not None else "",
+                                      f"{pn} on it at r/R {end:g}" if end is not None else "") if t)
+                or "no end on the original")
+        grown = (now.segments, now.order) != before
+        if grown and now.segments == 2:
+            m, n = BM.added_points(now.order)
+            grown = f", control points {4 + m} and {4 + n} on its segments (the point on the tangent added)"
+        elif grown:
+            grown = f", {now.order + 1} control points (one on each pinned end's tangent)"
+        return f"{what}{grown or ''}: {msg}"
+
+    def _set_pin(self, name, value):
+        """A pinned end moved (set): the curve fitted again over its new span; the variable's bounds widen to
+        take the value. Returns the value used."""
+        curve, key = name.split(".")
+        o0, o1 = self.pin_range(curve)
+        value = min(max(float(value), o0), o1)
+        start, end = self.pins(curve)
+        start, end = (value, end) if key == "start" else (start, value)
+        msg = self.set_pins(curve, start, end)
+        m = self.meta[name]
+        m["lo"], m["hi"] = min(m["lo"], value), max(m["hi"], value)
+        self._rebuild()
+        self._pin_note = f"{curve}: {msg}"
+        return value
+
+    def typed(self, name):
+        """Is a variable set by typing its value only (no slider): a pinned end, whose move fits the curve
+        again."""
+        return name.split(".")[-1] in BM.PIN_KEYS
+
+    def take_note(self):
+        """What the last typed pinned end did (once), for the status bar."""
+        return self.__dict__.pop("_pin_note", None)
 
     def set_form(self, curve, segments, order=None):
         """The curve as segments (0, 1, 2) and, with 1 segment, of the order given (2 segments: a pair, its
@@ -304,6 +447,12 @@ class BladeAdapter(REL.AdapterRelations):
                              "either segment")
         if not 1 <= order <= MAX_ORDER:
             raise ValueError(f"the order must lie in 1 .. {MAX_ORDER}")
+        start, end = self.pins(curve)
+        need = BM.pinned_order(1, 1, start, end) if start is not None or end is not None else 1
+        if order < need:
+            raise ValueError(f"with {'both ends' if start is not None and end is not None else 'an end'} on the "
+                             f"original the curve has {need + 1} control points at least (each pinned end and the "
+                             f"point on its tangent follow the original)")
         return self._refit(curve, 1, order)
 
     def segment_points(self, curve):
@@ -330,6 +479,11 @@ class BladeAdapter(REL.AdapterRelations):
             raise ValueError(f"a segment of a 2-segment curve has {lo} .. {hi} control points")
         if (first, second) == self.segment_points(curve):
             return "unchanged"
+        start, end = self.pins(curve)
+        for pinned, n, which in ((start, first, "P1 to P4"), (end, second, "P4 to P7")):
+            if pinned is not None and n < lo + 1:
+                raise ValueError(f"the segment {which} ends on the original: it keeps the point on the original's "
+                                 f"tangent ({lo + 1} control points at least)")
         return self._refit(curve, 2, BM.two_segment_order(first - lo, second - lo))
 
     def order(self, curve):
@@ -414,16 +568,40 @@ class BladeAdapter(REL.AdapterRelations):
         if cu.segments == 0:
             return [Row("pinned", "the file's", text="as the parameter file has it (vary N); 1 or 2 segments make "
                                                      "it a Bezier curve to change")]
+        has_s, has_e = BM.pins_of(cu)
         if cu.segments == 2:                        # P1 .. P7, the points added to its segments among them
-            return [Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4) for k, label in cu.rows()]
+            rows = []
+            nb = len(cu.b)
+            for k, label in cu.rows():
+                rows.append(Row("var", label, f"{curve}.{k}", digits if k[0] == "v" else 4))
+                if k == "start":                    # what the pinned ends fix, shown after the variables that
+                    rows.append(self._follow_row("P1 value", cu.v1, digits, "the original's"))    # place them
+                elif k == "da1" and has_s:
+                    rows.append(self._follow_row("A1 value", cu.a[0][1], digits, "on its tangent"))
+                elif k == f"db{nb}" and has_e:
+                    rows.append(self._follow_row(f"B{nb} value", cu.b[-1][1], digits, "on its tangent"))
+                elif k == "end":
+                    rows.append(self._follow_row("P7 value", cu.v7, digits, "the original's"))
+            return rows
         n = cu.order
-        rows = []
+        rows = [Row("var", "C0 at r/R (on the original)", f"{curve}.start", 4)] if has_s else []
         for k in range(n + 1):
             if 0 < k < n:
                 rows.append(Row("var", f"C{k} d", f"{curve}.d{k}", 4))
-            rows.append(Row("var", f"C{k} value" + (" (root)" if k == 0 else " (tip)" if k == n else ""),
-                            f"{curve}.v{k}", digits))
+            label = f"C{k} value" + (" (root)" if k == 0 else " (tip)" if k == n else "")
+            if (has_s and k <= 1) or (has_e and k >= n - 1):
+                rows.append(self._follow_row(label, cu.v[k], digits,
+                                             "the original's" if k in (0, n) else "on its tangent"))
+            else:
+                rows.append(Row("var", label, f"{curve}.v{k}", digits))
+        if has_e:
+            rows.append(Row("var", f"C{n} at r/R (on the original)", f"{curve}.end", 4))
         return rows
+
+    @staticmethod
+    def _follow_row(label, value, digits, how):
+        """A control value a pinned end fixes, shown with what fixes it (no variable)."""
+        return Row("follows", label, text=f"{value:.{digits}f}  ({how})")
 
     def row_info(self, name):
         """Where a variable sits: its control point's r/R, the diameter, the
@@ -443,7 +621,11 @@ class BladeAdapter(REL.AdapterRelations):
         if name == "hub_x":
             return f"tip x {d.hub.x_tip:.3f}"
         curve, key = name.split(".")
-        k = d.curves[curve].point(key) if self.segments(curve) == 2 else int(key[1:])
+        cu = d.curves[curve]
+        if self.segments(curve) == 2:
+            k = cu.point(key)
+        else:
+            k = {"start": 0, "end": cu.order}.get(key) if key in BM.PIN_KEYS else int(key[1:])
         return f"r/R {d.ctrl(curve)[k, 0]:.3f}"
 
     def ctrl_free(self, curve):
@@ -452,10 +634,7 @@ class BladeAdapter(REL.AdapterRelations):
         if cu.segments == 0:
             return np.zeros(len(cu.r), dtype=bool)
         free = {k: self.varies(f"{curve}.{k}") for k in cu.keys()}
-        if cu.segments == 2:
-            return np.array([any(free[k] for k in g) for g in cu.moves()])
-        n = cu.order
-        return np.array([free[f"v{k}"] or (0 < k < n and free[f"d{k}"]) for k in range(n + 1)])
+        return np.array([any(free[k] for k in g) for g in cu.moves()])
 
     def n_free(self, curve=None):
         names = [n for n in self.space.all_names if curve is None or n.startswith(curve + ".")]
@@ -469,9 +648,16 @@ class BladeAdapter(REL.AdapterRelations):
                    f"tip from x {d.hub_x:.4g} m")
         else:
             hub = f"hub height {d.hub_height:.4g} m" + ("" if d.hub_x is None else f" from x {d.hub_x:.4g} m")
+        pinned = []
+        for c in BM.CURVES:
+            s, e = self.pins(c)
+            if s is not None or e is not None:
+                pinned.append(c + " " + " and ".join(t for t in (f"below r/R {s:g}" if s is not None else "",
+                                                                 f"above {e:g}" if e is not None else "") if t))
         return (f"{self.free_text()}; R {d.radius:.4g} m, {'blade root' if d.hub_cone else 'hub'} radius "
                 f"{d.hub_radius:.4g} m (r/R {d.r0:.3f}), {hub}, {self.params.blades} blades; CAD: "
-                f"{self.part_label()}" + (f"; as the file (vary N): {', '.join(kept)}" if kept else ""))
+                f"{self.part_label()}" + (f"; as the file (vary N): {', '.join(kept)}" if kept else "")
+                + (f"; the original's: {', '.join(pinned)}" if pinned else ""))
 
     def pick_note(self, curve):
         """The picker's note: the file's own curve, or no free variable."""
@@ -485,6 +671,17 @@ class BladeAdapter(REL.AdapterRelations):
                     f"through its rows, not a design variable")
         e, rel = BM.fit_report(self.params, self.design)[curve]
         diff = f"largest difference from the parameter file {e:.3g} ({100 * rel:.2f} % of its range)"
+        start, end = self.pins(curve)
+        if start is not None or end is not None:
+            p1, pn = self.pin_points(curve)
+            two = self.segments(curve) == 2
+            t1 = "A1" if two else "C1"
+            tn = f"B{len(self.design.curves[curve].b)}" if two else f"C{self.order(curve) - 1}"
+            diff += "; " + "; ".join(t for t in (
+                f"{p1} on the original at r/R {start:g}, the curve leaving it along its tangent ({t1} on it): the "
+                f"original below" if start is not None else "",
+                f"{pn} on the original at r/R {end:g}, {tn} on its tangent: the original above"
+                if end is not None else "") if t)
         if self.segments(curve) == 2:
             m, n = BM.added_points(self.order(curve))
             more = ("" if not m and not n else "; added: "
@@ -795,6 +992,14 @@ class BladeViews:
             return
         p = d.ctrl(curve)
         ax.plot(p[:, 0], p[:, 1], "--", color=BLUE, lw=0.8)
+        if any(BM.pins_of(cu)):                    # pinned ends: the original beyond them
+            rs, re = cu.span(d.r0, d.r1)
+            for x, on, text, ha in ((rs, cu.start is not None, "the file's below ", "right"),
+                                    (re, cu.end is not None, " the file's above", "left")):
+                if on:
+                    ax.axvline(x, color=INK2, lw=0.8, ls=":")
+                    ax.text(x, 0.03, text, transform=ax.get_xaxis_transform(), fontsize=7, color=INK2, ha=ha,
+                            va="bottom")
         free = a.ctrl_free(curve)
         ax.plot(p[free, 0], p[free, 1], "o", color=BLUE, ms=6, label="control point: free")
         ax.plot(p[~free, 0], p[~free, 1], "o", color=BLUE, ms=6, mfc="white", label="held")

@@ -126,6 +126,8 @@ Header lines:
 - `# vary <name> Y|N [low high]` (blade_vary.py): Y free or N held, for the curves and globals without var
   lines; hand-written, or written in a blade's table file that has them (below). A set-up has var lines
   instead.
+- `# original <curve> <values ..>` (a blade; 11 Dec 2026): the original that a curve with pinned ends follows
+  (Rules, below), its values at the table's rows, eight to a line, a curve's lines in order.
 - `# ---- <title>`: separators, ignored. The last `#` line before the table names the columns. The curves and
   variables block starts with title lines that name its two line forms and what makes a variable independent
   or dependent (above), so a file says how its variables are declared.
@@ -312,6 +314,36 @@ Rules:
   what a curve with none added writes: a file without added points is the same bytes as before. At most 10
   control points a segment (`blade_modify.SEG_POINTS`). In a file that has such a curve the title line of the
   curves block says what the two numbers are. Not for the blended wing body's `smooth2`.
+- Pinned ends (blade; 11 Dec 2026, the user: for a propeller whose root is already inside its hub, pinning the
+  root section alone does not help, since "any drastic geometric variation actually ends up intersecting the
+  hub in unexpected ways", so the blade is to be frozen to its original shape up to a radius, P1's and the last
+  point's radial places becoming variables, the connection to the frozen part smooth and continuous). A curve
+  of 1 or 2 segments may leave the original at the r/R `start` and rejoin it at `end`: its first control point
+  (P1, C0) sits on the original at start and the next one (A1, C1) on the original's tangent there, so the
+  value and the slope are continuous; below start the curve is the original. The same at end with the last
+  point (P7, Cm) and the one before it (the last B point, C(m-1)), the original above it. The original is the
+  cubic spline through the table's rows as the file was read (the parameter file's table), kept in the set-up
+  by `# original` lines. The Bezier then spans start .. end, its fractions (u4, d1, d2, da, db; a 1-segment
+  curve's d) fractions of that span. `<curve>.start` and `<curve>.end` are variables (r/R on the original's own
+  span: with the radii held, the blade's r/R; held to start with, an optimiser may free them); the values the
+  ends fix have no var line (P1's and A1's, P7's and the last B's; C0's and C1's, Cm's and C(m-1)'s):
+
+  ```
+  # curve  pitch      bezier2 5 4
+  # var    pitch.start  0.3   0.2  0.6   N       P1 on the original at r/R 0.3; no pitch.v1, no pitch.va1
+  # var    pitch.da1    0.4   0.1  0.99  Y       A1's place; its value on the original's tangent
+  # var    pitch.d1     ...                      the rest as before; pitch.end and no pitch.v7 for P7 pinned
+  # ---- original <curve> <values>: the original a curve's pinned ends follow (<curve>.start, <curve>.end), ..
+  # original  pitch   1.18240000  1.18510000  ...   (eight to a line, at the table's rows)
+  ```
+
+  A 2-segment curve with a pinned end has a point added to that end's segment (`bezier2 5 4` for a pinned
+  start: the point on the tangent), a 1-segment curve one control point more per pinned end (3 with one, 4
+  with both). The point on a tangent keeps 0.1 of its stretch from its end by default (`blade_modify.PIN_GAP`,
+  its default bounds and the fits), so the curve does not turn sharply where it leaves the original. Refused:
+  a var line for a value an end fixes, pinned ends without `# original` lines, `# original` lines for a curve
+  without them; a start not below its end is a design problem (no CAD). With the radii changed the original
+  stretches with the span as a table curve does, and start and end with it (written on the design's span).
 - kind `bwb` (a blended wing body, 20 Nov 2026; the sample `bwb_glider.txt`, the underwater glider of Ye, Wang
   and Pan 2021): the wing's layout over the half-span, `span_mm` the half-span, eta 0 the centre line. Every
   curve is flat at the centre line: forms `table` (the monotone cubic through the rows and their mirror image),
@@ -712,6 +744,13 @@ Code: `xgeom_space.py`, `Initial_sampling.py`, `xgeom_headless.py`, `pipeline_co
   to the file's table while none of its variables has changed, else to its present shape; its variables start
   afresh (default bounds, free as the curve was), as with any change of form. Adapters: `segment_points(curve)`,
   `set_segment_points(curve, first, second)`.
+- The blade's Curve box has two switches (11 Dec 2026): P1 on the original (the file's below it) and P7 on the
+  original (the file's above it), C0 and Cm for 1 segment. Switched on, the end sits on the original at the root
+  (the tip) and a row `start` (`end`) appears: its value is typed (no slider; Return fits the curve again over
+  the span between its ends, to the file's table while the curve is as fitted, else to its present shape, and
+  the status bar says so); the values the ends fix are shown under it, not variables. The curve's other
+  variables keep their bounds and flags. Adapters (blade): `pins(curve)`, `set_pins(curve, start, end)`,
+  `pin_points(curve)`, `pin_range(curve)`, `typed(name)`, `take_note()`.
 - Each variable's row: free | name | low | slider | high | value | where | dep (24 Nov 2026). The name is
   what an expression calls the variable. The low and high boxes take a number or an expression of other
   variables (`v1`, `0.9*chord.v0`; 25 Nov 2026): a dependent bound, shown in the box as the tool writes it, and
@@ -1024,3 +1063,15 @@ gp_Pln. `blade_extraction.extract` takes `measure=True` at the end and returns `
 `measure_hub(path)`, `measure_hub_faces(faces)`, `revolved_face(face)`, `hub_text(m)`. A propeller file with a hub
 now gets its own hub (before: always a cylinder of 2.02 times the root's axial extent), and on a cone the root
 where the blade leaves it. No file key is new or changed.
+
+11 Dec 2026: a blade curve's pinned ends (Rules and GUI, above). For the web app: additive. A blade file may
+have var lines `<curve>.start` and `<curve>.end` and `# original <curve> <values>` lines
+(`xgeom_files.Component.originals`, {curve: values at the table's rows}); a file without them is read and
+written as before, byte for byte; one with them needs this version to read (an older reader: `'original' is
+not a key`). `blade_modify.BladeCurve` and `TwoSegmentCurve` have three more fields with defaults (`start`,
+`end`, `orig`: the original, a `FileCurve`) and `span(r0, r1)`, `with_keys(vals)`, `pinned()`; `keys()` then
+has start and end in the place of the values the ends fix; `from_keys(vals, order, orig=None)`; new
+`pins_of`, `pinned_order`, `fit_pinned`, `PIN_KEYS`, `PIN_GAP`, and `refit_curve`, `refit_to_file` take
+`pins` (default: the curve's own). The blade adapter's new methods (GUI, above) and rows of kind `follows`
+(a value a pinned end fixes, shown, not a variable); `set()` of a start or end fits the curve again.
+`design_checks` refuses a start not below its end. No key or `preview()` entry changed.

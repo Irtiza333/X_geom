@@ -63,6 +63,10 @@ Component file ('#' lines are the header, the rest is one table, which np.loadtx
     vary    '<name> Y|N [low high]' (blade_vary.py): the curves and globals with no var lines are free (Y) or
             held (N), their values within low .. high when given; hand-written, or a blade's table file
             (blade_modify.write_params) that has them
+    original '<curve> <values ..>' (a blade, 11 Dec 2026): the original a curve with pinned ends follows (var
+            lines <curve>.start and <curve>.end, r/R: P1 sits on the original there and leaves it along its
+            tangent, P7 rejoins it; blade_modify), its values at the table's rows: the cubic spline through them
+            is the curve below start and above end. A curve's values may run on over several lines
     ----    a separator line, ignored
 An unknown key is an error (free text goes on note lines). Geometry and settings values are kept as text here;
 the modules read them.
@@ -180,6 +184,9 @@ ADDED_TITLE = ("# ---- curve <name> <form>: table | bezier1 <points> | bezier2 [
                "second>]",                                 # a file with a bezier2 curve that has control points added
                "# ----     bezier2 5 4: one control point added to the first segment (4 and 4, the form's own: plain "
                "bezier2)")
+ORIGINAL_TITLE = ("# ---- original <curve> <values>: the original a curve's pinned ends follow (<curve>.start, "
+                  "<curve>.end), at the table's rows")
+ORIGINAL_PER_LINE = 8                             # values on an original line (a curve's run on over several)
 CURVE_TITLE = {"hull": ("# ---- curve <name> <form>: cst <order>",),
                "bwb": ("# ---- curve <name> <form>: table | bezier1 <points> | smooth2",),
                MODIFIED: ("# ---- curve <name> bezier1 <points> <G1: on the original's tangent at H | G0: its value "
@@ -226,6 +233,8 @@ class Component:
     joins: dict = field(default_factory=dict)
     laws: dict = field(default_factory=dict)
     format: int = 1                                # as the file had it (read_component then converts it)
+    originals: dict = field(default_factory=dict)  # a blade's curves with pinned ends: name -> the original's
+                                                   # values at the table's rows ('# original' lines)
 
     def column(self, name):
         return np.array(self.table[:, self.columns.index(name)], dtype=float)
@@ -500,10 +509,13 @@ def read_component(path):
             _read_var(comp, parts[1:], where)
         elif key == "vary":
             _read_vary(comp, parts[1:], where)
+        elif key == "original" and kind == "blade":
+            _read_original(comp, parts[1:], where)
         else:
             raise ValueError(f"{where}: '{key}' is not a key of a {kind} file (geometry: {', '.join(GEOMETRY[kind])};"
-                             f" settings: {', '.join(SETTINGS[kind]) or 'none'}; curve, var, vary, name, note); free "
-                             f"text goes on '# note' lines")
+                             f" settings: {', '.join(SETTINGS[kind]) or 'none'}; curve, var, vary, "
+                             + ("original, " if kind == "blade" else "") + "name, note); free text goes on '# note' "
+                             f"lines")
     _dependent_bounds(comp)
     cols = col_line.lstrip("#").split()
     if not _columns_ok(kind, cols):
@@ -680,6 +692,19 @@ def _dependent_bounds(comp):
                     pass
 
 
+def _read_original(comp, parts, where):
+    """'# original <curve> <values ..>': the original a blade curve's pinned ends follow, its values at the
+    table's rows; a curve's values may run on over several lines (in order)."""
+    if len(parts) < 2 or parts[0] not in CURVE_COLUMNS["blade"]:
+        raise ValueError(f"{where}: '# original <curve> <values ..>', the curve one of "
+                         f"{', '.join(CURVE_COLUMNS['blade'])}")
+    try:
+        vals = [float(x) for x in parts[1:]]
+    except ValueError:
+        raise ValueError(f"{where}: the original's values are numbers") from None
+    comp.originals[parts[0]] = np.concatenate((comp.originals.get(parts[0], np.empty(0)), vals))
+
+
 def _read_vary(comp, parts, where):
     if len(parts) not in (2, 4):
         raise ValueError(f"{where}: '# vary <name> Y|N [low high]'")
@@ -739,6 +764,14 @@ def component_text(comp):
             points = "" if k is None else " " + (" ".join(str(q) for q in k) if isinstance(k, tuple) else str(k))
             out.append(f"# curve  {c:<{w}s}  {form}{points}{tail}")
             out += [var_line(n) for n in groups[c]]
+    if comp.originals:                                 # a blade's curves with pinned ends: what they follow
+        out.append(ORIGINAL_TITLE)
+        d = DECIMALS[comp.kind]
+        w = max(len(c) for c in comp.originals)
+        for c, vals in comp.originals.items():
+            cells = [f"{0.0 if abs(v) < 0.5 * 10.0 ** -d else v:.{d}f}" for v in vals]
+            for i in range(0, len(cells), ORIGINAL_PER_LINE):
+                out.append(f"# original  {c:<{w}s}  " + "  ".join(cells[i:i + ORIGINAL_PER_LINE]))
     if comp.vary:
         out.append("# ---- vary (Y: changes, its values within low .. high when given; N: kept as the table has it)")
         w = max(len(n) for n in comp.vary)

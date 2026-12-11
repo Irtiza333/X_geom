@@ -6,8 +6,9 @@ and its fitted curves of 1 and 2 segments (blade_modify.py), its vary lines (Y/N
 blade_vary.py, blade_control.py, and para_control in the MSc pipeline:
 para_control_bez_updated, x_blade_new), the blade radius, hub radius and hub height, the geometry through the MSc
 code (para.py, blade_surface_new.py), the design tool's blade adapter
-(xgeom_blade.py) and, with --gui, the window; with --cad the DRDC CAD (IGES and
-STEP, pythonocc-core, about two minutes).
+(xgeom_blade.py), curves with pinned ends (on the original below start and
+above end: test_pins) and, with --gui, the window; with --cad the DRDC CAD
+(IGES and STEP, pythonocc-core, about two minutes).
 
     python _xgeom_blade_test.py                 file, vary lines, curves, design space, geometry, adapter
     python _xgeom_blade_test.py --gui           also the window
@@ -1169,6 +1170,153 @@ def test_control_original(tmp, table):
           [0, 1, 1], 0)
 
 
+def _joins(d, c, orig):
+    """At each pinned end of curve c of design d: (|value - the original's|, |the curve's slope there (along its
+    control polygon's end) - the original's| relative to the slope's size, the jump of its property function
+    across it), and the largest difference from the original beyond the ends (the curve's values and its
+    property function, para.py's)."""
+    from scipy.interpolate import CubicSpline
+    cu = d.curves[c]
+    rs, re = cu.span(d.r0, d.r1)
+    o = orig.prop(d.r0, d.r1)
+    cs = CubicSpline(orig.radii(d.r0, d.r1), orig.v)
+    p, fn = d.ctrl(c), d.prop(c)
+    out, beyond = [], []
+    for x, on, i, j in ((rs, cu.start is not None, 0, 1), (re, cu.end is not None, -1, -2)):
+        if not on:
+            continue
+        slope = (p[j, 1] - p[i, 1]) / (p[j, 0] - p[i, 0])
+        out += [abs(p[i, 1] - float(cs(x))), abs(slope - float(cs(x, 1))) / max(1.0, abs(float(cs(x, 1)))),
+                abs(float(fn(x + 1e-12)) - float(fn(x - 1e-12)))]
+        rr = np.linspace(d.r0, x, 60) if i == 0 else np.linspace(x, d.r1, 60)
+        beyond += [np.abs(d.at(c, rr) - o(rr)).max(), np.abs(fn(rr) - o(rr)).max()]
+    return out, max(beyond)
+
+
+def test_pins(tmp, table):
+    print("\npinned ends: a curve on the original below start and above end (11 Dec 2026)")
+    path = msc_file(tmp, table)
+    p = BM.read_params(path)
+    r, vals = p.rows()
+    orig = {c: BM.FileCurve(r, vals[c]) for c in BM.CURVES}
+    d0, _ = BM.fit_design(p)                                  # every curve 2 segments
+    d = BM.refit_to_file(p, d0, "pitch", 2, 3, pins=(0.3, None, orig["pitch"]))        # A1 added for the tangent
+    d = BM.refit_to_file(p, d, "chord", 2, (4, 5), pins=(0.3, 0.95, orig["chord"]))
+    d = BM.refit_to_file(p, d, "skew", 1, 5, pins=(0.25, 0.9, orig["skew"]))
+    for c in ("pitch", "chord", "skew"):
+        joins, beyond = _joins(d, c, orig[c])
+        check(f"{c}: on the original at its pinned ends (value, slope, para.py's jump) and beyond them",
+              joins + [beyond], [0.0] * (len(joins) + 1), 1e-9)
+    pc, cc, sc = (d.curves[c] for c in ("pitch", "chord", "skew"))
+    check("the variables: start (end) in the place of the values the ends fix; pitch got A1 (5 and 4 points), "
+          "skew 6 points; P1 and P7 at r/R 0.3 and 0.95",
+          [pc.keys()[:3] == ["start", "da1", "d1"], "v1" not in pc.keys() and "va1" not in pc.keys(),
+           cc.keys()[-3:] == ["vb1", "db2", "end"], "vb2" not in cc.keys(),
+           pc.order == (4, 3), sc.keys() == ["start", "d1", "d2", "d3", "d4", "v2", "v3", "end"],
+           d.ctrl("chord")[0, 0], d.ctrl("chord")[-1, 0]], [1, 1, 1, 1, 1, 1, 0.3, 0.95], 1e-12)
+    back = {c: d.curves[c].with_keys({k: d.curves[c].get(k) for k in d.curves[c].keys()}) for c in ("pitch", "skew")}
+    check("a pinned curve from its variables (with_keys) is the same curve",
+          [np.abs(back[c].ctrl(d.r0, d.r1) - d.ctrl(c)).max() for c in back], [0, 0], 1e-14)
+    space = BM.BladeSpace(p, d, free=("pitch", "chord", "skew"))
+    vals0 = space.values(d)
+    vals0["pitch.start"], vals0["skew.end"] = 0.4, 0.8
+    d2 = space.design_of(vals0)
+    joins2, beyond2 = zip(*[_joins(d2, c, orig[c]) for c in ("pitch", "skew")])
+    lo, hi = space.all_bounds[space.all_names.index("pitch.start")]
+    check("a design vector with start 0.4 and skew's end 0.8: still on the original there, smoothly; start's "
+          "default bounds the root .. the span's middle",
+          list(joins2[0]) + list(joins2[1]) + [max(beyond2), d2.ctrl("pitch")[0, 0], lo, hi],
+          [0] * (len(joins2[0]) + len(joins2[1]) + 1) + [0.4, r[0], 0.59], 1e-9)
+    vals0["pitch.v4"] *= 1.1                                  # the rest of the curve changed
+    d3 = space.design_of(vals0)
+    tab = d0
+    for c in BM.CURVES:
+        tab = BM.refit_to_file(p, tab, c, 0)                  # the file's own blade
+    for c in BM.CURVES:
+        if c not in ("pitch", "chord", "skew"):
+            d3.curves[c] = tab.curves[c]
+    st = BM.r_stations(p.root_r)
+    below = st[st < 0.25 - 1e-9]
+    pts3 = BM.blade_points(d3, p, below)[0]
+    pts0 = BM.blade_points(tab, p, below)[0]
+    check(f"the blade below the pinned starts ({len(below)} of para.py's stations) is the file's, the rest "
+          f"changed; the root extension the same",
+          [np.abs(pts3 - pts0).max(), BM.root_extension(d3, p) - BM.root_extension(tab, p),
+           np.abs(BM.blade_points(d3, p, st[st > 0.5])[0] - BM.blade_points(tab, p, st[st > 0.5])[0]).max() > 1e-4],
+          [0, 0, 1], 1e-12)
+    f1 = BM.write_component(os.path.join(tmp, "pinned.txt"), p, d, space, name="pinned")
+    ld = BM.load_component(f1)
+    f2 = BM.write_component(os.path.join(tmp, "pinned2.txt"), ld.params, ld.design, ld.space, name="pinned")
+    text = open(f1).read()
+    rr = np.linspace(d.r0, d.r1, 601)
+    check("the set-up: var lines start and end, '# original' lines for the three curves, no line for a value the "
+          "ends fix; read back the same curves, written again the same bytes",
+          [max(np.abs(ld.design.at(c, rr) - d.at(c, rr)).max() for c in BM.CURVES), "# var    pitch.start" in text,
+           "# var    chord.end" in text, "pitch.v1 " in text, "pitch.va1 " in text, "skew.v4 " in text,
+           sorted(XF.read_component(f1).originals) == ["chord", "pitch", "skew"],
+           open(f1).read() == open(f2).read(), BM.pins_of(ld.design.curves["skew"]) == (True, True)],
+          [0, 1, 1, 0, 0, 0, 1, 1, 1], 1e-9)
+    lines = text.splitlines()
+
+    def variant(name, keep):
+        q = os.path.join(tmp, name)
+        with open(q, "w") as fh:
+            fh.write("\n".join(keep(lines)) + "\n")
+        return q
+    extra_var = variant("pin_v1.txt", lambda ls: [ln if not ln.startswith("# var    pitch.start") else
+                                                   ln + "\n# var    pitch.v1  1.2  0.5  2  N" for ln in ls])
+    no_orig = variant("pin_no_orig.txt", lambda ls: [ln for ln in ls if not ln.startswith("# original  pitch")])
+    no_pin = variant("pin_no_pin.txt", lambda ls: [ln for ln in ls if not ln.startswith("# var    skew.start")
+                                                   and not ln.startswith("# var    skew.end")])
+    check("refused: a var line for a value a pinned end fixes, pinned ends without '# original' lines, '# original' "
+          "lines for a curve without pinned ends",
+          [refused(BM.load_component, extra_var), refused(BM.load_component, no_orig),
+           refused(BM.load_component, no_pin)], [1, 1, 1], 0)
+    vals0["chord.start"] = 0.96
+    check("design_checks: a pinned start above its pinned end is a problem (no CAD)",
+          ["chord: its pinned start" in " ".join(BM.design_checks(space.design_of(vals0), p)[0])], [1], 0)
+    vals0["chord.start"] = 0.3
+    vals0["radius"] = 0.75                                    # the blade stretched: the pins with it
+    d4 = space.design_of(vals0)
+    f4 = BM.write_component(os.path.join(tmp, "pinned_stretched.txt"), p, d4, space, name="stretched")
+    ld4 = BM.load_component(f4)
+    rr4 = np.linspace(d4.r0, d4.r1, 601)
+    check("a blade of another radius: its pinned ends and originals carried onto its span in the file (rows of 8 "
+          "decimals), the same curves read back",
+          [max(np.abs(ld4.design.at(c, rr4) - d4.at(c, rr4)).max() for c in BM.CURVES),
+           ld4.design.curves["pitch"].start - d4.curves["pitch"].span(d4.r0, d4.r1)[0]], [0, 0], 1e-6)
+
+    import xgeom_blade as XBL
+    ad = XBL.BladeAdapter(params=path)
+    msg = ad.set_pins("pitch", p.root_r, None)
+    rows = [(s.kind, s.label) for s in ad.curve_rows("pitch")]
+    msg2 = ad.set("pitch.start", 0.3) and ad.take_note()
+    j, beyond = _joins(ad.design, "pitch", orig["pitch"])
+    refused_pts = refused(ad.set_segment_points, "pitch", 4, 4)
+    ad.set_segments("skew", 1)
+    ad.set_pins("skew", 0.3, 0.9)
+    refused_order = refused(ad.set_order, "skew", 2)
+    saved = ad.save_file(os.path.join(tmp, "pinned_ad.txt"))
+    ad2 = XBL.BladeAdapter(params=saved)
+    loaded = (ad2.pins("pitch"), ad2.pins("skew"))
+    ad2.set("pitch.v4", ad2.get("pitch.v4") * 1.05)
+    reset = ad2.reset()
+    after_reset = ad2.pins("pitch")
+    off = ad2.set_pins("pitch", None, None)
+    check("the adapter: P1 on the original at the root (A1 added), then start typed 0.3 (fitted again, said); the "
+          "rows; start held; 4 points refused on a pinned segment, 3 on skew pinned at both ends; saved and read "
+          "back with its pins; Reset keeps them; switched off: P1 free again, A1 kept",
+          [msg.startswith("P1 on the original at r/R 0.18, control points 5 and 4"),
+           msg2.startswith("pitch: P1 on the original at r/R 0.3: fitted to the parameter file"),
+           rows[:4] == [("var", "P1 at r/R (on the original)"), ("follows", "P1 value"), ("var", "A1 d"),
+                        ("follows", "A1 value")], ad.is_free("pitch.start"), ad.typed("pitch.start"),
+           max(j + [beyond]) < 1e-9, refused_pts, refused_order, loaded[0] == (0.3, None),
+           loaded[1] == (0.3, 0.9), reset.startswith("every variable back"), after_reset == (0.3, None),
+           off.startswith("no end on the original"), ad2.segment_points("pitch") == (5, 4),
+           "pitch below r/R 0.3" in ad.summary()],
+          [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 0)
+
+
 def test_gui(tmp, table):
     print("\nthe window (xgeom_tool.py, blade)")
     try:
@@ -1359,6 +1507,35 @@ def test_gui(tmp, table):
                reset_said.startswith("reset: every variable back to the value the file gives; chord, skew fitted "
                                      "to it again"),
                reset_colour == XT.STATUS["ok"][0]], [1, 6, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1], 1e-12)
+        app.curve.set("pitch")                                # pinned ends (11 Dec 2026)
+        app.on_curve()
+        root.update()
+        rows_before = len(app.rows)
+        app.pin_start.set(True)
+        app.on_pins()
+        app.update_views()
+        said_on = app.status.cget("text")
+        row = next(q for q in app.rows if q.name == "pitch.start")
+        no_slider = "disabled" in row.scale.state()
+        row.val.delete(0, "end")
+        row.val.insert(0, "0.3")
+        row.on_value()
+        app.update_views()
+        said_typed = app.status.cget("text")
+        root.update()
+        shown = [lab.cget("text") for lab in app.pinned]
+        boxes = [sb.get() for sb in app.seg_pts]
+        app.pin_start.set(False)
+        app.on_pins()
+        check("the window: 'P1 on the original' in the Curve box: the start row (typed, no slider) and the values "
+              "it fixes; start typed 0.3: the curve fitted again over its new span (the status bar says so); "
+              "switched off again",
+              [said_on.startswith("pitch: P1 on the original at r/R 0.18, control points 5 and 4"), no_slider,
+               app.ad.pins("pitch") == (None, None),
+               said_typed.startswith("pitch: P1 on the original at r/R 0.3: fitted"),
+               len(shown) == 2 and "(the original's)" in shown[0] and "(on its tangent)" in shown[1],
+               boxes == ["5", "4"], rows_before, any(q.name == "pitch.start" for q in app.rows)],
+              [1, 1, 1, 1, 1, 1, 3 + 8, 0], 0)
     finally:
         root.destroy()
 
@@ -1645,6 +1822,7 @@ def main():
             test_adapter_points(tmp, table)
             test_adapter_vary(tmp, table)
             test_control_original(tmp, table)
+            test_pins(tmp, table)
             if "--gui" in sys.argv:
                 test_gui(tmp, table)
             if "--cad" in sys.argv:

@@ -1670,6 +1670,53 @@ XGeom: rudder parametrization, propeller blades, hulls, wings and fins. Updated 
   (no OCC; the long ones in parts): contract 278 (the four From CAD imports among them), cad_kernel 1 (the
   seam), rudder_param 54, blade 92, wing 67, hull 12, hull_modify 14, xgeom_hull 43, files 42, tool 41; the
   Rudder folder cad_kernel 1, rudder_param 54, tool 3.
+- Pinned curve ends: a blade frozen to its original up to a radius (11 Dec 2026; the user, with the drawing of a
+  propeller whose root sits inside its conic hub: pinning the root section to the original does not help there,
+  "any drastic geometric variation actually ends up intersecting the hub in unexpected ways", so the variations
+  are to start at a radius, P1's and the last point's radial places variables, the curve on the original
+  beyond them and its connection to it smooth and continuous. Asked, the user chose: per curve; a point added
+  on the original's tangent).
+  - The model (`blade_modify.py`): `BladeCurve` and `TwoSegmentCurve` take `start`, `end` (r/R on the
+    original) and `orig` (the original, a FileCurve: the table's rows). P1 (C0) sits on the original at start
+    and the next point (A1, C1) on its tangent there, so the value and the slope are continuous; below start the
+    curve is the original's spline (its values, and para.py's property functions there, the original's to the
+    last digit). The same at end with P7 (Cm) and the point before it (the last B, C(m-1)). The Bezier spans
+    start .. end, its fractions of that span; start and end are variables in the place of the values the ends
+    fix. A pinned end's segment of a 2-segment curve gets a point added, a 1-segment curve one control point
+    more per pinned end (`pinned_order`). `fit_pinned` fits the curve between its ends with their values and
+    slopes held (`fit_curve`, `fit_two_segment`: `held`); `refit_curve` and `refit_to_file` keep a curve's ends
+    (`pins`). The point on a tangent keeps `PIN_GAP` (0.1) of its stretch from its end (the fits, the default
+    bounds), so the curve does not turn sharply where it leaves the original. `design_checks`: a start not
+    below its end is a problem. Curves without pinned ends: the code paths of before, the same numbers.
+  - The set-up file: var lines `<curve>.start` and `<curve>.end`, none for a value an end fixes, and the
+    original as `# original <curve> <values at the table's rows>` lines (`xgeom_files`, eight to a line).
+    With the radii changed the original and the ends are written on the design's span. Refused: a var line for
+    a fixed value, pinned ends without original lines, original lines without pinned ends.
+  - The tool (`xgeom_blade.py`, `xgeom_tool.py`): the Curve box's switches 'P1 on the original (the file's below
+    it)' and 'P7 on the original (the file's above it)' (C0 and Cm for 1 segment). Switched on, the end sits on
+    the original at the root (the tip) and a start (end) row appears, its value typed (no slider; Return fits
+    the curve again over its new span, the status bar says what was done); the values the ends fix are shown
+    as rows of kind 'follows'. The curve's other variables keep their bounds and flags, start and end start
+    held. Reset and Save set-up keep the ends; the curve view marks where the file's curve takes over.
+  - On the MSc blade (all six curves 2 segments, pinned at r/R 0.3 and 0.95 or 1 segment at 0.25 and 0.9): the
+    joins within 1e-10 (value, slope); para.py's sections below the starts the same to the last digit as the
+    file's blade while the rest changed, the root extension the same; 30 random designs of a set-up pinned at
+    r/R 0.3 with its start free all on the original there and without problems; the DRDC CAD of a pinned
+    design within 1.2 mm of the blade. A case study's set-up (a conic hub): pinned at r/R 0.3 its blade below
+    0.3 the same to the last digit for any design; a start above the top of the blade's footprint on the cone
+    keeps the footprint the same too (to 4e-13 mm); its CAD valid, 10 faces.
+  For the web app: additive. A blade file may have var lines `<curve>.start`, `<curve>.end` and `# original`
+  lines (`xgeom_files.Component.originals`); a file without them is read and written as before, byte for
+  byte. The curves' new fields and methods, `blade_modify`'s new functions and the adapter's (`pins`,
+  `set_pins`, `pin_points`, `pin_range`, `typed`, `take_note`), rows of kind 'follows':
+  claude/xgeom-file-formats.md (11 Dec 2026). xgeom_tool.py and xgeom_files.py changed in the Rudder folder too
+  (the same files).
+  Tests (cloud, cadquery-ocp; the GUI tests with --gui, the blade's with --cad): blade 128 (test_pins new: 12
+  checks; the window's switches: 1), contract 285, files 61, relations 137, workflow 27, cad_kernel 32, tool
+  88, wing 86, xgeom_hull 71, rudder_modify 150: all passed. The Rudder folder: tool 87, relations 48,
+  rudder_modify 150, rudder_param 54. On the user's machine (no OCC; the long ones in parts): contract 278,
+  blade 104 (test_pins 12), files 42, tool 41, relations 119, xgeom_hull 43, wing 67; the Rudder folder tool 3,
+  relations 36.
 
 ## Next steps
 

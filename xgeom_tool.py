@@ -543,6 +543,9 @@ BOX = 8                                        # the characters a low or high bo
 
 DEPENDENT_HINT = ("low, high: a number, or an expression of other variables (v1, 0.9*chord.v0): a dependent bound.  "
                   "dep: a relation to other variables (> 0.5*v4).")
+PIN_HINT = ("start, end: the r/R on the original where the curve leaves it and rejoins it, typed (Return fits the "
+            "curve again over the span between them); the point next to a pinned end follows the original's tangent, "
+            "so the curve meets it smoothly. Free them to let an optimiser move them.")
 LAW_BOX = 62                                   # the characters a law's box shows
 LAW_HINT = ("low law, high law: a number, or an expression of the curves at the same height (P3z, orig.P2z, LE, TE, "
             "chord, orig.chord; + - * / ( ) min( ) max( )). The curve then lies between them, and its variables "
@@ -563,6 +566,7 @@ class VarRow:
         ad = app.ad
         self._busy = False
         self._open = False                               # dep ticked, no relation entered yet
+        self.typed = bool(getattr(ad, "typed", lambda n: False)(self.name))   # its value typed only, no slider
         g = grid_row(r)
         self.free = tk.BooleanVar(value=ad.is_free(self.name))
         self.free_box = ttk.Checkbutton(parent, variable=self.free, command=self.on_free)
@@ -601,7 +605,7 @@ class VarRow:
         lo, hi = ad.bounds(self.name)
         low, high = ad.limits(self.name)                 # a dependent variable's: its bounds and its relations
         dep, defined = ad.is_dependent(self.name), ad.is_defined(self.name)
-        room = high > low and not defined
+        room = high > low and not defined and not self.typed
         focus = self.app.root.focus_get()
         self._busy = True
         try:
@@ -1167,6 +1171,19 @@ class App:
             self.nctrl.set(ad.order(c) + 1)
             self.nctrl.bind("<Return>", self.on_order)
             self.nctrl.pack(side="left")
+        if hasattr(ad, "set_pins") and nseg in (1, 2):               # the blade: ends pinned to the original
+            start, end = ad.pins(c)
+            first, last = ad.pin_points(c)
+            row = ttk.Frame(box)
+            row.pack(fill="x", pady=(0, 2))
+            self.pin_start = tk.BooleanVar(value=start is not None)
+            self.pin_end = tk.BooleanVar(value=end is not None)
+            ttk.Checkbutton(row, text=f"{first} on the original (the file's below it)", variable=self.pin_start,
+                            command=self.on_pins).pack(side="left", padx=(4, 10))
+            ttk.Checkbutton(row, text=f"{last} on the original (the file's above it)", variable=self.pin_end,
+                            command=self.on_pins).pack(side="left")
+            if start is not None or end is not None:
+                ttk.Label(box, text=PIN_HINT, foreground=INK2, wraplength=560, justify="left").pack(fill="x", padx=4)
         laws = ad.laws_of(c) if hasattr(ad, "set_laws") else None    # the rudder modified below H: bounding laws
         if laws and ad.law_defined(c):
             self.nctrl.state(["disabled"])                           # the law is the curve: no control points
@@ -1195,8 +1212,9 @@ class App:
         for r, spec in enumerate(ad.curve_rows(c), start=1):
             if spec.kind == "var":
                 self.rows.append(VarRow(self, grid, r, spec))
-            else:
-                ttk.Label(grid, text=spec.label, foreground=RED).grid(row=grid_row(r), column=2, sticky="w")
+            else:                                                    # pinned: the file's; follows: a value a
+                ttk.Label(grid, text=spec.label, foreground=RED if spec.kind == "pinned" else INK2).grid(
+                    row=grid_row(r), column=2, sticky="w")               # pinned end fixes (the blade)
                 lab = ttk.Label(grid, text=spec.text, foreground=INK2)
                 lab.grid(row=grid_row(r), column=3, columnspan=COLS - 3, sticky="w")
                 self.pinned.append(lab)
@@ -1257,7 +1275,7 @@ class App:
         note = getattr(self.ad, "pick_note", None)                  # blade: "(file)", the file's own curve
         for name, (rb, text) in self.picks.items():                 # "held": no free variable on that curve
             rb.configure(text=text + (note(name) if note else "  (held)" if self.ad.n_free(name)[0] == 0 else ""))
-        texts = [s.text for s in self.ad.curve_rows(self.curve.get()) if s.kind == "pinned"]
+        texts = [s.text for s in self.ad.curve_rows(self.curve.get()) if s.kind in ("pinned", "follows")]
         for lab, t in zip(self.pinned, texts):
             lab.configure(text=t)
 
@@ -1270,6 +1288,9 @@ class App:
 
     def set_value(self, name, value, source):
         self.guard(lambda: self.ad.set(name, value))
+        note = getattr(self.ad, "take_note", lambda: None)()      # the blade: what a typed pinned end did
+        if note:
+            self._note = note
         for row in self.rows:
             row.refresh(slider=row is not source)
         self.refresh_labels()
@@ -1323,6 +1344,20 @@ class App:
             self.after_change(structure=True)
             if isinstance(msg, str):
                 self._note = f"{c}: {n[0]} and {n[1]} control points on its segments, {msg}"
+
+    def on_pins(self):
+        """The blade: the picked curve's first (last) control point on the original or not. Switched on, it sits
+        on the original at the root (tip) to start with: type its r/R in its row (start, end) to move it; the
+        curve is fitted again over the span between its ends."""
+        c = self.curve.get()
+        start, end = self.ad.pins(c)
+        lo, hi = self.ad.pin_range(c)
+        s = (lo if start is None else start) if self.pin_start.get() else None
+        e = (hi if end is None else end) if self.pin_end.get() else None
+        msg = self.guard(lambda: self.ad.set_pins(c, s, e))
+        self.after_change(structure=True)
+        if isinstance(msg, str):
+            self._note = f"{c}: {msg}"
 
     def on_segments(self):
         """Blade, wing, fin: the picked curve as 1 or 2 segments, fitted again, or as the table has it (0)."""
